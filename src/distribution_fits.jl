@@ -386,6 +386,7 @@ _bin_logexpectation(d, bins::DistributionHistogram) = throw(ArgumentError(
 function _distribution_cost(d::Distribution, bins::DistributionHistogram)
     log_mu = _bin_logexpectation(d, bins)
     mu = _nonnegative_expectation(exp.(log_mu), length(bins.counts))
+    mu === nothing && return Inf
     return _poisson_minus2loglik_terms(bins.counts, mu; log_mu)
 end
 

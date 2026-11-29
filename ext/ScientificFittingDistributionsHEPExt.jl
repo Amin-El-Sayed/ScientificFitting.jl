@@ -38,6 +38,7 @@ end
 function ScientificFitting._distribution_cost(model::ExtendedMixtureModel, bins::ScientificFitting.DistributionHistogram)
     log_mu = ScientificFitting._bin_logexpectation(model, bins)
     mu = ScientificFitting._nonnegative_expectation(exp.(log_mu), length(bins.counts))
+    mu === nothing && return Inf
     return ScientificFitting._poisson_minus2loglik_terms(bins.counts, mu; log_mu)
 end
 

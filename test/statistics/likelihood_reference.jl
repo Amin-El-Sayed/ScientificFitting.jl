@@ -42,6 +42,13 @@ end
         @test isapprox(result.stats.pvalue, ccdf(Chisq(ndf), expected_gof); atol=2e-8, rtol=2e-8)
         @test isapprox(result.stats.aic, expected_cost + 2.0; atol=2e-8, rtol=2e-8)
         @test isapprox(result.stats.bic, expected_cost + log(length(counts)); atol=2e-8, rtol=2e-8)
+
+        # An infinite expectation is outside the support (infinite cost); NaN is a model defect.
+        @test result.problem.objective([Inf]) == Inf
+        @test_throws ArgumentError result.problem.objective([NaN])
+        # regression: field-by-field copy dropped the resampler
+        refit = ScientificFitting._refit_with_fixed(result, [FixedParameter(1, muhat)])
+        @test refit.problem.bootstrap_resampler === result.problem.bootstrap_resampler
     end
 
     @testset "Poisson goodness of fit includes auxiliary Gaussian data" begin
