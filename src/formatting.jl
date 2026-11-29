@@ -15,8 +15,12 @@ function _strip_math_delims(s::AbstractString)
 end
 
 """Fixed-point rendering of `x` with `digits` decimal places (0 for integers)."""
-_fixed_decimals(x::Real, digits::Int) =
-    Printf.format(Printf.Format("%.$(max(digits, 0))f"), round(Float64(x); digits=digits))
+function _fixed_decimals(x::Real, digits::Int)
+    rounded = round(Float64(x); digits=digits)
+    # A value that rounds to zero must not print as "-0.00".
+    iszero(rounded) && (rounded = 0.0)
+    return Printf.format(Printf.Format("%.$(max(digits, 0))f"), rounded)
+end
 
 """
     _value_error_strings(value, err; sigdigits=5) -> (String, String)
@@ -25,7 +29,7 @@ Round a value/uncertainty pair for reporting: the uncertainty keeps two
 significant digits and the value is rounded to the same decimal place, so
 `15.5551 +/- 0.10753` renders as `("15.56", "0.11")`. Pairs outside the
 fixed-point range (non-finite or non-positive uncertainties, uncertainties
-below 1e-6 or at 1e5 and above) fall back to the plain significant-digit
+below 1e-5 or at 1e6 and above) fall back to the plain significant-digit
 format of `_fmt_value` for both entries.
 """
 function _value_error_strings(value::Real, err::Real; sigdigits::Int=5)
@@ -55,10 +59,9 @@ function _value_error_strings(value::Real, minus::Real, plus::Real; sigdigits::I
 end
 
 # Decimal place carrying two significant digits of `err`, or `nothing` when
-# the pair has no compact fixed-point rendering.
+# the pair has no compact fixed-point rendering. The place is taken from the
+# rounded error, so that 0.0996 -> 0.10 carries into the next decade.
 function _error_decimals(value::Real, err::Real)
-    (isfinite(value) && isfinite(err) && err > 0) || return nothing
-    digits = 1 - floor(Int, log10(abs(err)))
-    (-4 <= digits <= 6) || return nothing
-    return digits
+    (isfinite(value) && isfinite(err) && 1e-5 <= err < 1e6) || return nothing
+    return 1 - floor(Int, log10(round(Float64(err); sigdigits=2)))
 end
