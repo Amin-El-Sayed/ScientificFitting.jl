@@ -436,8 +436,10 @@ First checks for this workflow:
   the figure reports 0.8713 for the baseline fit and 0.8357 for the emission
   fit.
 - Residuals within either regime should not bend systematically; curvature would
-  signal contact potentials, wavelength calibration errors, or a bad threshold
-  selection.
+  signal wavelength calibration errors or a bad threshold selection. A contact
+  potential does not bend the line: as a constant offset it shifts the
+  stopping-voltage scale, so the extracted ``\Phi`` corresponds to the work
+  function of the anode, not the cathode. The slope ``h/e`` is unaffected.
 - The fitted threshold should lie between the last baseline and the first
   emission measurement.
 - A profile scan of the slope or intercept is useful when the threshold region

@@ -28,7 +28,7 @@ intervals, and reviewable diagnostics.
 
 - **Effective variance for x errors** is a first-order linearization; its
   determinant term makes results differ slightly but reproducibly from
-  ODR-convention tools ([details](statistics.md#Relation-To-ODR-And-The-York-Method)).
+  `scipy.odr` and York fits ([details](statistics.md#Relation-To-ODR-And-The-York-Method)).
 - **Local covariance** is curvature at one point; profiles exist because it
   can fail ([details](statistics.md#Local-Parameter-Covariance)).
 - **Wilks thresholds** for profiles and contours are asymptotic; non-regular

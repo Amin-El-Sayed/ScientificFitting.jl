@@ -78,7 +78,7 @@ column.
 ## Two-Parameter Contours
 
 ```julia
-contour_result = contour(result, i, j)
+contour_result = ScientificFitting.contour(result, i, j)  # Makie also exports `contour`
 plot_contour(
     contour_result;
     local_covariance=result.param_covariance,

@@ -47,10 +47,10 @@ function _bootstrap_resampler(result::FitResult)
     else
         I
     end
-    # Resample with the observation model the fit actually reports: the same
-    # chi2/ndf factor that scales param_covariance rescales the noise here, so
-    # all three interval methods share one scale (unweighted fits resample at
-    # the estimated residual standard deviation, :never keeps sigma = 1).
+    # Resample with the observation model the fit actually reports, so all
+    # three interval methods share one scale: RSS/n for unweighted
+    # gaussian_likelihood fits, the chi2/ndf factor of param_covariance
+    # otherwise (1 under :never).
     scale = if base_root === I && result.stats.cost == :gaussian_likelihood
         # The profiled-sigma likelihood of an unweighted fit (its information
         # criteria section) estimates sigma^2 = RSS/n; the reported curvature
@@ -116,11 +116,13 @@ Simulated data by problem type:
   or `cov_y`: `y* = model(x, p̂) + L*z` with independent standard normal `z`,
   where `L = Diagonal(sigma_y)` or the Cholesky factor of `cov_y`, multiplied
   by the square root of the same `chi2/ndf` factor that scales
-  `param_covariance` ([Covariance Scaling](@ref)). Unweighted fits therefore
-  resample at the estimated residual standard deviation, and
-  `scale_covariance=:never` keeps the stated `sigma = 1`; when the factor is
-  required but undefined (`ndf <= 0`, or `chi2` not finite and positive), the
-  call raises `ArgumentError`.
+  `param_covariance` ([Covariance Scaling](@ref)). An unweighted fit with
+  `cost=:gaussian_likelihood` resamples at the profiled variance `RSS/n`
+  regardless of `scale_covariance`; an unweighted `:chi2` fit resamples at
+  the `chi2/ndf`-scaled standard deviation, where `scale_covariance=:never`
+  keeps the stated `sigma = 1`. When the `chi2/ndf` factor is required but
+  undefined (`ndf <= 0`, or `chi2` not finite and positive), the call raises
+  `ArgumentError`.
 - [`fit_poisson_model`](@ref), [`fit_histogram_model`](@ref), and
   [`fit_histogram_density`](@ref): independent counts `n*_i ~ Poisson(mu_i(p̂))`
   per observation or bin, with `mu_i` computed exactly as in the objective.

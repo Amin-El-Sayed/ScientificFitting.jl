@@ -280,20 +280,33 @@ errors-in-variables model.
 
 ### Relation To ODR And The York Method
 
-Classical effective-variance fitting (York, Orear, `scipy.odr`, kafe2)
-minimizes only the quadratic form and omits the ``\log\det V_\mathrm{eff}``
-term. ScientificFitting keeps it, because the effective covariance depends on
-the parameters. The two conventions therefore give reproducibly different —
-though close — results; Monte-Carlo checks found neither estimator
-systematically better, with the exact errors-in-variables profile likelihood
-between the two. With ``\sigma_x`` but no ``\sigma_y`` the entire effective
-covariance is parameter-dependent, so the determinant term is no longer an
-additive constant and the two conventions differ most visibly. For a straight
-line, minimizing the quadratic form alone reduces to the weighted
-least-squares regression of x on y — the exact likelihood of the functional
-errors-in-variables model in this limit — while the retained determinant term
-shifts the slope by a small, reproducible amount. Expect such differences when
-cross-checking against ODR-convention tools; see [Migrating](migration.md).
+Three estimators are in use for fits with x uncertainty:
+
+- Effective variance with the ``\log\det V_\mathrm{eff}`` term, the full
+  Gaussian likelihood above. ScientificFitting uses it, and so does kafe2 by
+  default (`add_determinant_cost=True`).
+- Effective variance with the quadratic form alone (Orear; York for straight
+  lines), which omits the ``\log\det V_\mathrm{eff}`` term.
+- The exact profile likelihood of the functional errors-in-variables model,
+  which minimizes over the latent true x values. This is what orthogonal
+  distance regression (`scipy.odr`) computes.
+
+For a straight line ``J_x`` is the slope at every point, and minimizing over
+the latent x values reduces exactly to the quadratic form alone: York,
+`scipy.odr`, and the second estimator coincide. For nonlinear models the three
+differ. Monte-Carlo checks found the differences reproducible but small,
+neither effective-variance convention systematically better, and the exact
+profile likelihood between the two.
+
+The determinant term depends on ``\theta`` through ``J_x(\theta)`` for every
+``\sigma_x>0``, with or without ``\sigma_y``. Its weight relative to the
+quadratic form grows as ``\sigma_y`` shrinks, and with ``\sigma_x`` alone the
+conventions differ most visibly. For
+a straight line with ``\sigma_x`` alone, the quadratic form is the weighted
+least-squares regression of x on y, while the retained determinant term
+``2n\log\lvert b\rvert`` shifts the slope ``b`` by a small, reproducible
+amount. Expect such differences when cross-checking against `scipy.odr` or
+York fits; see [Migrating](migration.md).
 
 ## External Parameter Information
 
@@ -533,7 +546,8 @@ coverage ``\gamma`` (`level`, default 0.6827) by three methods, ordered by
 cost. `method=:hessian` returns ``\hat\theta_i\pm z\,\sigma_{\theta_i}`` from
 the local curvature, with the standard error ``\sigma_{\theta_i}`` =
 `param_stderr[i]` and ``z`` the standard-normal quantile at ``(1+\gamma)/2``
-(``z=1`` at the default), and costs nothing beyond the fit;
+(``z\approx 1`` at the default, the one-sigma convention), and costs nothing
+beyond the fit;
 `method=:profile`, the default, returns the crossings of ``\Delta C`` with the
 ``\chi^2_1`` quantile at ``\gamma`` (the one-parameter column above) and costs
 one profile scan; `method=:bootstrap` returns quantiles of refits to
@@ -604,22 +618,30 @@ z\sim\mathcal N(0,I),
 
 where ``V=LL^T`` is the Cholesky factorization of the observation covariance
 (``L=\operatorname{diag}(\sigma_i)`` for independent errors, ``V=I`` without
-stated uncertainties) and ``s`` is the factor that scales `param_covariance`
-([Covariance Scaling](@ref)): ``s=\chi^2/\mathrm{ndf}`` when scaling was
-applied, otherwise ``s=1``. Since ``\operatorname{Cov}(Lz)=LIL^T=V``, the
+stated uncertainties) and ``s`` is the variance factor on the scale of the
+reported `param_covariance`. Since ``\operatorname{Cov}(Lz)=LIL^T=V``, the
 simulated noise has covariance ``sV``; the step is whitening run backwards,
-from independent unit draws ``z`` to correlated residuals ``Lz``. An
-unweighted fit with the default `scale_covariance=:auto` therefore resamples
-at the residual standard deviation
-``\sqrt{\mathrm{RSS}/\mathrm{ndf}}``, where RSS is the residual sum of squares
-and the divisor is ``\mathrm{ndf}``, as in the parameter covariance, not the
-``n`` of [Unknown Residual Scale](@ref). A straight line through ``n=10``
-points with ``\mathrm{RSS}=0.355`` has ``\mathrm{ndf}=8`` and
-``s=0.355/8=0.0444``; its simulated noise has standard deviation
-``\sqrt{0.0444}=0.21`` in y units. With `scale_covariance=:never` the stated
-``\sigma=1`` is kept. When ``s`` is required but undefined
-(``\mathrm{ndf}\le 0``, or ``\chi^2`` not finite and positive), the call
-raises `ArgumentError`.
+from independent unit draws ``z`` to correlated residuals ``Lz``. Three cases
+set ``s``:
+
+- `cost=:chi2` with covariance scaling applied
+  ([Covariance Scaling](@ref)): ``s=\chi^2/\mathrm{ndf}``, the factor that
+  scales `param_covariance`. An unweighted fit with the default
+  `scale_covariance=:auto` therefore resamples at the residual standard
+  deviation ``\sqrt{\mathrm{RSS}/\mathrm{ndf}}``, where RSS is the residual
+  sum of squares. A straight line through ``n=10`` points with
+  ``\mathrm{RSS}=0.355`` has ``\mathrm{ndf}=8`` and ``s=0.355/8=0.0444``; its
+  simulated noise has standard deviation ``\sqrt{0.0444}=0.21`` in y units.
+  When ``s`` is required but undefined (``\mathrm{ndf}\le 0``, or ``\chi^2``
+  not finite and positive), the call raises `ArgumentError`.
+- An unweighted fit with `cost=:gaussian_likelihood`:
+  ``s=\hat\sigma^2=\mathrm{RSS}/n``, the profiled estimate of
+  [Unknown Residual Scale](@ref) on which the reported curvature is computed,
+  independent of `scale_covariance`. A non-positive or non-finite RSS raises
+  `ArgumentError`.
+- Every other case, including `scale_covariance=:never` with `cost=:chi2`:
+  ``s=1``, so the stated uncertainties, or ``\sigma=1`` without them, are
+  kept.
 
 **Poisson counts** ([`fit_poisson_model`](@ref),
 [`fit_histogram_model`](@ref), [`fit_histogram_density`](@ref)):
@@ -669,14 +691,18 @@ Prefer the bootstrap where the Wilks threshold of the profile is doubtful:
 
 - very low counts, where the discreteness of the data makes ``\Delta C``
   deviate from its asymptotic ``\chi^2_1`` distribution;
-- parameters within a few standard errors of a physical boundary; the refits
-  respect the same bounds, so the replicates pile up at the boundary as the
-  estimator does;
 - strongly non-quadratic costs, where the large-sample regime behind both the
   parabola and the Wilks threshold is evidently not reached.
 
 Agreement of the profile and bootstrap intervals is evidence that the
 asymptotic threshold is adequate.
+
+Near a physical boundary neither method is exact (see the Wilks caveat
+above), and the profile remains the recommended interval: when the true
+parameter lies on a bound, the refitted estimates pile up at the bound and the
+percentile bootstrap is inconsistent
+([Andrews](https://doi.org/10.1111/1468-0262.00114)), so its coverage need not
+approach the nominal value as ``n`` grows.
 
 The bootstrap raises `ArgumentError` where the fitted model does not define how
 new data arise:
@@ -695,7 +721,10 @@ new data arise:
 
 Error components, a `WhiteningOperator`, and objectives without a simulation
 rule, such as [`fit_custom`](@ref) or the unbinned fits, are refused as well;
-[`parametric_bootstrap`](@ref) lists the supported cases.
+[`parametric_bootstrap`](@ref) lists the supported cases. A
+`WhiteningOperator` applies the inverse covariance root but does not expose the
+root itself, so fits whitened by [`exponential_whitening`](@ref) are not
+resampled.
 
 ### Failures And Reproducibility
 
@@ -710,8 +739,9 @@ correlate with where the simulated data landed, so percentiles over the
 survivors would be selection-biased.
 
 A model expectation that leaves the Poisson support during a refit (negative
-or non-finite expected counts) has infinite cost at that point and the
-optimizer backs away; it does not fail the refit. Physical bounds, as in the
+or infinite expected counts) has infinite cost at that point and the
+optimizer backs away; it does not fail the refit. A NaN expectation is a
+model defect and raises `ArgumentError`. Physical bounds, as in the
 example below, remain good practice: they keep every refit in the region
 where the model is meaningful.
 
@@ -951,4 +981,5 @@ A reproducible result states:
 - [Baker and Cousins](https://doi.org/10.1016/0167-5087(84)90016-4) — chi-square and likelihood functions for histogram fits.
 - [Wilks](https://doi.org/10.1214/aoms/1177732360) — the theorem behind the profile thresholds.
 - [Akaike](https://doi.org/10.1109/TAC.1974.1100705) — the information criterion.
+- [Andrews](https://doi.org/10.1111/1468-0262.00114) — inconsistency of the bootstrap for a parameter on the boundary.
 - [York](https://doi.org/10.1139/p66-090) — the classical effective-variance line fit this package generalizes.

@@ -266,11 +266,15 @@ renders the same dashboard as text. Its status line uses three labels:
 - `critical - fix before use`: at least one critical issue exists and must be
   fixed before the result is used for conclusions.
 
-For this synthetic example, `review - inspect diagnostics` follows from the
-low chi-square and from the smooth residual pattern. Both warnings point to
-the same inspection: check the residuals in acquisition order and replace the
-independent-error model if a shared or time-correlated component is
-physically justified.
+For this synthetic example, `review - inspect diagnostics` does not come from
+the chi-square: ``p=0.974`` lies below the ``0.99`` threshold for a
+suspiciously good fit. The two warnings are residual-order checks:
+`:autocorrelated_pulls` reports correlated neighboring pulls (lag-1
+autocorrelation, ``z=+3.65``), and `:structured_residual_signs` reports too
+few sign runs (runs test, ``z=-2.50``). The two "Next actions" above are
+their recommendations, in this order. Both point to the same inspection:
+check the residuals in acquisition order and replace the independent-error
+model if a shared or time-correlated component is physically justified.
 
 The dashboard does not prove the model is true. It only catches common failure
 modes quickly: bad goodness-of-fit, active bounds, ill-conditioned covariance,
