@@ -157,6 +157,7 @@ function _refit_with_fixed(result::LikelihoodFitResult, fixed::Vector{FixedParam
         cost_name=problem.cost_name,
         parameter_names=problem.parameter_names,
         derivatives=problem.derivatives,
+        bootstrap_resampler=problem.bootstrap_resampler,
     )
 
     return fit(
