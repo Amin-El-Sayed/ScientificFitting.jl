@@ -214,3 +214,36 @@ using LinearAlgebra
         @test contains(local_covariance_finding.recommendation, "profile or contour")
     end
 end
+
+@testset "Unidentified parameter directions have infinite variance" begin
+    x = collect(range(0.0, 1.0; length=11))
+    sigma = [0.01 + 0.002i for i in eachindex(x)]
+    y = @. 1.0 + 2.0x + 0.01sin(7x)
+
+    @testset "Exactly degenerate sum $(cost)" for cost in (:chi2, :gaussian_likelihood)
+        # The model depends on p[1] + p[2] only, so the cost is flat along (1, -1).
+        result = fit_model((x, p) -> p[1] .+ p[2] .+ 0 .* x, x, y;
+                           p0=[0.4, 0.4], sigma_y=sigma, cost=cost)
+        @test all(isinf, diag(result.param_covariance))
+        @test isnan(result.param_covariance[1, 2])
+        @test all(isinf, result.param_stderr)
+        @test isinf(result.diagnostics.covariance_condition)
+        report = diagnose(result)
+        @test report isa ScientificFitting.DiagnosticReport
+        @test any(f -> f.code == :ill_conditioned_covariance && f.severity == :critical, report.findings)
+        @test report_text(result) isa String
+    end
+
+    @testset "Identified parameter keeps its generalized least-squares variance" begin
+        result = fit_model((x, p) -> p[1] .+ p[2] .+ p[3] .* x, x, y;
+                           p0=[0.4, 0.4, 1.0], sigma_y=sigma)
+        # Reference: weighted least squares in the identified parametrization (p1 + p2, p3).
+        X = hcat(ones(length(x)), x)
+        reference = inv(X' * Diagonal(1 ./ sigma .^ 2) * X)
+        @test result.param_covariance[3, 3] ≈ reference[2, 2] rtol=1e-8
+        @test result.param_stderr[3] ≈ sqrt(reference[2, 2]) rtol=1e-8
+        @test all(isinf, diag(result.param_covariance)[1:2])
+        @test all(isinf, result.param_stderr[1:2])
+        @test all(isnan, result.param_covariance[3, 1:2])
+    end
+end
