@@ -141,6 +141,8 @@ using Test
     end
 
     @testset "User start values are validated, not silently repaired" begin
+        @test_throws DomainError fit_model(model, x, y; p0=[1.0, 0.0], bounds=([NaN, 0.0], [1.0, 1.0]))
+        @test_throws DomainError fit_model(model, x, y; p0=[1.0, 0.0], bounds=([0.0, 0.0], [2.0, NaN]))
         bounds = ([0.0, -Inf], [2.0, Inf])
 
         @test fit_model(

@@ -2,6 +2,7 @@ using Distributions
 using ForwardDiff
 using ScientificFitting
 using LinearAlgebra
+using SparseArrays
 using Test
 
 function _linear_reference_from_covariance(x, y, covariance)
@@ -241,5 +242,35 @@ end
             atol=5e-3,
             rtol=5e-3,
         )
+    end
+
+    @testset "Covariance checks and standard errors do not depend on units" begin
+        x = collect(range(0.0, 1.0; length=6))
+        y = @. 0.7 * x + 0.1 + 0.03 * sin(5.0 * x)
+        model(x, p) = @. p[1] * x + p[2]
+        base = Matrix(SymTridiagonal(fill(1.0, length(x)), fill(0.3, length(x) - 1)))
+        upper_only = Matrix(UpperTriangular(base))
+        for scale in (1e-16, 1.0, 1e16)
+            # A dropped lower triangle is an error at every scale, dense or sparse.
+            @test_throws ArgumentError fit_model(model, x, y; p0=[0.0, 0.0], cov_y=scale .* upper_only)
+            @test_throws ArgumentError fit_model(model, x, y; p0=[0.0, 0.0], cov_y=sparse(scale .* upper_only))
+            covariance = scale .* base
+            ref = _linear_reference_from_covariance(x, y, covariance)
+            result = fit_model(model, x, y; p0=[0.0, 0.0], cov_y=covariance, scale_covariance=:never)
+            @test isapprox(result.param_stderr, sqrt.(diag(ref.cov)); rtol=1e-8)
+        end
+
+        # Rounding is judged against the largest variance; a negative variance
+        # beyond it is reported as NaN, never as an exact zero.
+        for scale in (1e-30, 1.0, 1e30)
+            stderr = ScientificFitting._standard_errors_from_covariance(scale .* [4.0 0.0 0.0; 0.0 -4e-16 0.0; 0.0 0.0 2.25])
+            @test stderr[1] == sqrt(4scale)
+            @test stderr[2] === 0.0
+            @test stderr[3] == sqrt(2.25scale)
+            @test isnan(ScientificFitting._standard_errors_from_covariance(scale .* [4.0 0.0; 0.0 -1e-3])[2])
+        end
+        @test isequal(ScientificFitting._standard_errors_from_covariance([1e-20 0.0; 0.0 -1e-15]), [1e-10, NaN])
+        @test isequal(ScientificFitting._standard_errors_from_covariance([Inf NaN; NaN -0.5]), [Inf, NaN])
+        @test isequal(ScientificFitting._standard_errors_from_covariance([NaN 0.0; 0.0 4.0]), [NaN, 2.0])
     end
 end
