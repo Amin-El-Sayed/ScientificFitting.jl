@@ -51,7 +51,7 @@ function _bootstrap_resampler(result::FitResult)
     # three interval methods share one scale: RSS/n for unweighted
     # gaussian_likelihood fits, the chi2/ndf factor of param_covariance
     # otherwise (1 under :never).
-    scale = if base_root === I && result.stats.cost == :gaussian_likelihood
+    scale = if _is_unweighted(problem) && result.stats.cost == :gaussian_likelihood
         # The profiled-sigma likelihood of an unweighted fit (its information
         # criteria section) estimates sigma^2 = RSS/n; the reported curvature
         # lives on that scale, so the resampled noise must too.

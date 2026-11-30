@@ -369,7 +369,8 @@ resolved objective and `cost_min` is its minimized value. `ndf` is the number
 of observations (data points plus parameter-prior and parameter-constraint
 terms) minus the number of free parameters. `pvalue` is the upper-tail
 probability of `chi2` under a chi-square distribution with `ndf` degrees of
-freedom. `minus2loglik_min`, AIC, and BIC have their standard likelihood
+freedom; it is `NaN` for `ndf <= 0` and for a `FitProblem` without observation
+uncertainties, whose `chi2` is a residual sum of squares in units of `y`^2. `minus2loglik_min`, AIC, and BIC have their standard likelihood
 interpretation only when the objective uses a consistently normalized
 `-2 log(L)` convention; a custom loss may provide only arithmetic summaries.
 `chi2`, `chi2_ndf`, and `pvalue` are `NaN` when no chi-square-like
@@ -814,6 +815,11 @@ single NamedTuple or vector of NamedTuples:
 `parameter_constraints` adds correlated Gaussian constraints:
 - `(indices=[i, j], mean=[mu_i, mu_j], covariance=cov)`
 
+Priors and parameter constraints require an observation scale (`sigma_y`,
+`cov_y`, `sigma_x`, `cov_x`, `whitening`, or an active error component);
+without one the problem is rejected with an `ArgumentError`, because the
+balance between the data and the prior would depend on the unit of `y`.
+
 `error_components` adds named y/x uncertainty sources:
 - `(name=:stat, target=:y, mode=:absolute, values=sigma)`
 - `(name=:scale, target=:y, mode=:relative, values=0.02)`
@@ -958,7 +964,7 @@ function FitProblem(
     end
     jacobian_impl = inplace && jacobian !== nothing ? _InPlaceJacobian(jacobian) : jacobian
 
-    return FitProblem{typeof(model_impl), typeof(whitening), derivatives}(
+    problem = FitProblem{typeof(model_impl), typeof(whitening), derivatives}(
         model_impl,
         x_vec,
         y_vec,
@@ -978,4 +984,13 @@ function FitProblem(
         x_derivative,
         derivatives,
     )
+    if _is_unweighted(problem) && !(isempty(priors) && isempty(par_constraints))
+        throw(ArgumentError(
+            "parameter_priors and parameter_constraints require observation uncertainties: " *
+            "without sigma_y, cov_y, x uncertainties, whitening, or an active error " *
+            "component the data term is a residual sum of squares in units of y^2, while " *
+            "the prior term is dimensionless, so the estimate would depend on the unit of y",
+        ))
+    end
+    return problem
 end

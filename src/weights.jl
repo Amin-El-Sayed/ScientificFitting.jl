@@ -1,5 +1,17 @@
 has_x_uncertainty(problem::FitProblem) = !(problem.sigma_x === nothing && problem.cov_x === nothing) || any(c -> c.active && c.target == :x, problem.error_components)
 has_y_uncertainty(problem::FitProblem) = problem.whitening !== nothing || !(problem.sigma_y === nothing && problem.cov_y === nothing) || any(c -> c.active && c.target == :y, problem.error_components)
+
+"""
+    _is_unweighted(problem::FitProblem) -> Bool
+
+`true` when the problem carries no observation scale at all: no `sigma_y`,
+`cov_y`, `sigma_x`, `cov_x`, `WhiteningOperator`, or active error component.
+Its residuals are then in the unit of `y`, so every quantity that needs an
+absolute scale (p-value, unscaled covariance, pull magnitudes, a prior's
+weight against the data) is undefined.
+"""
+_is_unweighted(problem::FitProblem) = !has_y_uncertainty(problem) && !has_x_uncertainty(problem)
+
 has_parameter_priors(problem) = !isempty(problem.parameter_priors)
 has_parameter_constraints(problem) = !isempty(problem.parameter_constraints)
 
@@ -455,28 +467,25 @@ function _weighted_jacobian(cache::FitEvaluationCache, p::AbstractVector)
     return Matrix{Float64}(jac)
 end
 
-function _covariance_from_weighted_jacobian(
-    Jw::AbstractMatrix,
-    chi2::Float64,
-    ndf::Int,
-    scale_covariance::Bool,
-)
-    fisher = Symmetric(Jw' * Jw)
-    cov = _stable_symmetric_inverse(fisher)
-
-    if scale_covariance
-        cov .*= _chi2_ndf_scale(chi2, ndf)
-    end
-
-    return cov
+"""Gauss-Newton covariance `inv(Jw' * Jw)` times the factor from `_covariance_scale`."""
+function _covariance_from_weighted_jacobian(Jw::AbstractMatrix, scale::Float64)
+    return _stable_symmetric_inverse(Symmetric(Jw' * Jw)) .* scale
 end
 
-"""Guarded chi2/ndf covariance factor: 1.0 whenever the ratio is undefined or
-non-positive (ndf <= 0, chi2 = 0, or non-finite), so a degenerate fit never
-zeroes or destroys the covariance."""
-function _chi2_ndf_scale(chi2, ndf)
+"""
+    _chi2_ndf_scale(chi2, ndf, unweighted::Bool) -> Float64
+
+Guarded chi2/ndf covariance factor for a ratio that is undefined or
+non-positive (ndf <= 0, chi2 = 0, or non-finite). A weighted fit has an
+absolute covariance, so the factor falls back to 1.0 and the unscaled
+covariance is reported. An unweighted fit has no scale besides chi2/ndf, so
+the factor is `NaN` and the covariance, errors, and profile cuts that use it
+are `NaN` instead of silently assuming `sigma = 1` in the unit of y.
+"""
+function _chi2_ndf_scale(chi2, ndf, unweighted::Bool)
     scale = ndf > 0 ? chi2 / ndf : NaN
-    return isfinite(scale) && scale > 0 ? scale : 1.0
+    isfinite(scale) && scale > 0 && return Float64(scale)
+    return unweighted ? NaN : 1.0
 end
 
 function _should_scale_covariance(problem::FitProblem, policy::Symbol)
@@ -489,7 +498,7 @@ function _should_scale_covariance(problem::FitProblem, policy::Symbol)
         # the covariance is absolute and chi2/ndf rescaling would double-count
         # the observed scatter; without them the residual scatter is the only
         # available scale.
-        return !has_y_uncertainty(problem) && !has_x_uncertainty(problem)
+        return _is_unweighted(problem)
     end
     throw(ArgumentError("unsupported covariance scaling policy: $policy"))
 end
@@ -499,19 +508,19 @@ end
     _covariance_scale(result) -> Float64
 
 The chi2/ndf factor that was applied to this result's parameter covariance, or
-1.0 when no scaling was applied. The factor comes from `_chi2_ndf_scale`, the
-same guarded helper the fit path applies, so the two always agree — including
-for a perfect fit (chi2 = 0), where both leave the covariance unscaled. This
-is the single source of the cost-function scale: profiles and contours divide
-raw cost differences by it, and the stationarity check divides the scaled
-covariance by it, so that their thresholds stay consistent with
-`param_stderr`.
+1.0 when no scaling was applied. The factor comes from `_chi2_ndf_scale`; the
+fit path multiplies the Gauss-Newton covariance by this same value, so the two
+always agree. It is `NaN` for an unweighted fit whose chi2/ndf is undefined
+(for example a perfect fit, chi2 = 0). This is the single source of the
+cost-function scale: profiles and contours divide raw cost differences by it,
+and the stationarity check divides the scaled covariance by it, so that their
+thresholds stay consistent with `param_stderr`.
 """
 function _covariance_scale(problem, options, stats)
     problem isa FitProblem || return 1.0
     stats.cost == :chi2 || return 1.0
     _should_scale_covariance(problem, options.scale_covariance) || return 1.0
-    return _chi2_ndf_scale(stats.chi2, stats.ndf)
+    return _chi2_ndf_scale(stats.chi2, stats.ndf, _is_unweighted(problem))
 end
 
 _covariance_scale(result) = _covariance_scale(result.problem, result.options, result.stats)

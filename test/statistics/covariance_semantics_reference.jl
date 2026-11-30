@@ -273,4 +273,32 @@ end
         @test isequal(ScientificFitting._standard_errors_from_covariance([Inf NaN; NaN -0.5]), [Inf, NaN])
         @test isequal(ScientificFitting._standard_errors_from_covariance([NaN 0.0; 0.0 4.0]), [NaN, 2.0])
     end
+
+    @testset "Unweighted fits are invariant under the unit of y" begin
+        # The same straight-line data in V and in mV. Reference: closed-form
+        # OLS, stderr_j = s * sqrt(inv(X'X)[j, j]) with s^2 = RSS/(n - 2).
+        x = collect(1.0:10.0)
+        y_volt = @. 0.5 * x + 0.1 + 0.05 * sin(3.0 * x)
+        model(x, p) = @. p[1] * x + p[2]
+        X = hcat(x, ones(length(x)))
+        ndf = length(x) - 2
+        results = map((1.0, 1000.0)) do factor
+            y = factor .* y_volt
+            beta = X \ y
+            s2 = sum(abs2, y .- X * beta) / ndf
+            result = fit_model(model, x, y; p0=[0.4factor, 0.0])
+            # Without an observation scale the chi-square tail probability
+            # would depend on the unit; it is undefined.
+            @test isnan(result.stats.pvalue)
+            @test isapprox(result.params, beta; rtol=1e-8)
+            @test isapprox(result.param_stderr, sqrt.(s2 .* diag(inv(X' * X))); rtol=1e-8)
+            result
+        end
+        volt, millivolt = results
+        # The iterative solver stops at its tolerance (measured agreement
+        # ~2e-10), so exact scaling holds to that level, not to roundoff.
+        @test isapprox(millivolt.param_stderr, 1000.0 .* volt.param_stderr; rtol=1e-8)
+        @test isapprox(millivolt.params ./ millivolt.param_stderr,
+                       volt.params ./ volt.param_stderr; rtol=1e-8)
+    end
 end

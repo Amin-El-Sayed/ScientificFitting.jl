@@ -247,3 +247,19 @@ end
         @test all(isnan, result.param_covariance[3, 1:2])
     end
 end
+
+@testset "Unweighted diagnostics do not depend on the unit of y" begin
+    # A straight line fitted to quadratic data: the residual signs are
+    # structured, the residual magnitude carries the unit of y. In mV the raw
+    # residuals reach ~2e3, far beyond any pull limit, yet they are no pulls.
+    x = collect(range(-3.0, 3.0; length=41))
+    y_volt = @. 0.4 * x^2 + 0.8 * x - 1.0
+    line(x, p) = @. p[1] * x + p[2]
+    volt = fit_model(line, x, y_volt; p0=[1.0, 0.0])
+    millivolt = fit_model(line, x, 1000.0 .* y_volt; p0=[1000.0, 0.0])
+    @test maximum(abs, millivolt.weighted_residuals) > 1000.0
+    codes(result) = Set(f.code for f in diagnose(result).findings)
+    @test codes(volt) == codes(millivolt)
+    @test :structured_residual_signs in codes(millivolt)
+    @test isempty(intersect(codes(millivolt), (:large_pull, :extreme_pull, :tiny_pvalue, :small_pvalue, :huge_pvalue)))
+end
