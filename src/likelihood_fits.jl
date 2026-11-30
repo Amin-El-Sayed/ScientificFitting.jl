@@ -24,7 +24,11 @@ documented interpretation, `objective` must use the `-2 log(L)` scale.
 `nobs` counts the statistically independent observations entering `objective`;
 it must be positive and sets the degrees of freedom and the BIC sample size.
 Gaussian parameter terms are added to this count automatically, so do not
-include them in `nobs`. `cost_name` is a `Symbol` stored as the cost label in
+include them in `nobs`. `n_profiled_parameters` (default `0`) counts auxiliary
+parameters that `objective` has already minimized out analytically, such as the
+common Gaussian scale `σ̂` of an unweighted least-squares objective; they enter
+the AIC/BIC penalties but not the degrees of freedom, which count only the free
+entries of `p`. `cost_name` is a `Symbol` stored as the cost label in
 `FitStatistics` and echoed in fit reports; it does not affect the minimization.
 Most users should prefer `fit_poisson_model`, `fit_histogram_model`,
 `fit_unbinned_model`, `fit_extended_unbinned_model`, or `fit_custom`; construct
@@ -50,6 +54,7 @@ struct LikelihoodFitProblem{TF, TG, DM}
     parameter_constraints::Vector{ParameterConstraint}
     fixed_parameters::Vector{FixedParameter}
     nobs::Int
+    n_profiled_parameters::Int
     cost_name::Symbol
     parameter_names::Union{Nothing, Vector{String}}
     derivatives::Symbol
@@ -102,6 +107,7 @@ function LikelihoodFitProblem(
     parameter_constraints=nothing,
     fixed_parameters=nothing,
     nobs::Integer,
+    n_profiled_parameters::Integer=0,
     cost_name::Symbol,
     parameter_names=nothing,
     derivatives::Symbol=:auto,
@@ -112,6 +118,8 @@ function LikelihoodFitProblem(
     length(p0_vec) > 0 || throw(ArgumentError("p0 must contain at least one parameter"))
     _assert_finite_vector("p0", p0_vec)
     nobs > 0 || throw(DomainError(nobs, "nobs must be positive"))
+    n_profiled_parameters >= 0 ||
+        throw(DomainError(n_profiled_parameters, "n_profiled_parameters must be nonnegative"))
     names = parameter_names === nothing ? nothing : collect(String, parameter_names)
     names === nothing || length(names) == length(p0_vec) || throw(DimensionMismatch("parameter_names length must match p0"))
     names === nothing || (all(name -> !isempty(name), names) && allunique(names)) ||
@@ -140,6 +148,7 @@ function LikelihoodFitProblem(
         _normalize_parameter_constraints(parameter_constraints, length(p0_vec)),
         normalized_fixed,
         Int(nobs),
+        Int(n_profiled_parameters),
         cost_name,
         names,
         derivatives,
@@ -158,6 +167,7 @@ function _with_p0(problem::LikelihoodFitProblem, p0::AbstractVector)
         parameter_constraints=problem.parameter_constraints,
         fixed_parameters=problem.fixed_parameters,
         nobs=problem.nobs,
+        n_profiled_parameters=problem.n_profiled_parameters,
         cost_name=problem.cost_name,
         parameter_names=problem.parameter_names,
         derivatives=problem.derivatives,
@@ -230,8 +240,11 @@ function _build_likelihood_result(
     ndf = nobs - npar
     gof_ndf = isfinite(gof) && ndf > 0 ? gof / ndf : NaN
     pvalue = isfinite(gof) && ndf > 0 ? ccdf(Chisq(ndf), gof) : NaN
-    aic = ndf > 0 ? cost_min + 2.0 * npar : NaN
-    bic = ndf > 0 ? cost_min + log(nobs) * npar : NaN
+    # Analytically profiled scale parameters are estimated too: they enter the
+    # information-criterion penalties, while ndf counts only the entries of p.
+    npar_ic = npar + problem.n_profiled_parameters
+    aic = ndf > 0 ? cost_min + 2.0 * npar_ic : NaN
+    bic = ndf > 0 ? cost_min + log(nobs) * npar_ic : NaN
     cov, hessian = _likelihood_geometry(cache, params, options.parameter_covariance)
     stderr = _standard_errors_from_covariance(cov)
     corr = _correlation_from_covariance(cov)
@@ -949,7 +962,8 @@ function fit_extended_unbinned_model(
     return fit(problem; maxiters, tol, initial_guesses, multistart, parameter_covariance, solver)
 end
 
-"""Validate the indexed-data uncertainty once and return a residual -> chi2 map.
+"""Validate the indexed-data uncertainty once and return a residual -> chi2 map,
+or `nothing` for unweighted observations.
 
 The covariance factorization happens here, once per fit, not once per
 objective evaluation.
@@ -976,7 +990,21 @@ function _indexed_chi2(y_vec::Vector{Float64}, sigma_y, cov_y, derivatives::Symb
         factor = _stable_cholesky(cov)
         return residual -> sum(abs2, _whiten_with_factor(factor, residual))
     end
-    return residual -> sum(abs2, residual)
+    return nothing
+end
+
+"""Reject Gaussian parameter terms on an unweighted objective.
+
+Their chi-square is dimensionless while the unweighted data term is profiled on
+the unknown scale of `y`, so their relative weight, and hence the estimate,
+would depend on the unit of `y`.
+"""
+function _reject_unweighted_parameter_terms(problem::LikelihoodFitProblem, what::AbstractString)
+    isempty(problem.parameter_priors) && isempty(problem.parameter_constraints) && return problem
+    throw(ArgumentError(
+        "parameter_priors and parameter_constraints require $what; " *
+        "unweighted observations have no absolute scale to weigh them against",
+    ))
 end
 
 function _normalize_multi_sigma_sets(sigma_y, y_sets::AbstractVector)
@@ -995,6 +1023,11 @@ function _normalize_multi_sigma_sets(sigma_y, y_sets::AbstractVector)
             sigma_sets[i] = sigma
         end
     end
+    weighted = count(!isnothing, sigma_sets)
+    0 < weighted < ndatasets && throw(ArgumentError(
+        "sigma_y mixes weighted and unweighted (nothing) datasets; they have no " *
+        "common scale, so give every dataset uncertainties or none",
+    ))
     return sigma_sets
 end
 
@@ -1007,15 +1040,22 @@ one model value per index. This is useful when the independent variable is not a
 numeric 1D x-axis. Optional `sigma_y` entries must be finite and positive;
 optional `cov_y` must be a finite symmetric positive-definite covariance matrix.
 
-The minimized objective is chi-square without additive Gaussian normalization
-constants. AIC/BIC may compare models fit to the same observations and the same
-uncertainty model, but not different uncertainty scales or datasets.
+With `sigma_y` or `cov_y`, the minimized objective is chi-square without
+additive Gaussian normalization constants. AIC/BIC may compare models fit to the
+same observations and the same uncertainty model, but not different uncertainty
+scales or datasets.
 
-Use either `sigma_y` or `cov_y`, never both. With neither, the objective is the
-raw sum of squared residuals: `chi2`, `chi2_ndf`, and `pvalue` then treat every
-observation as having variance one in the units of `y`, and `param_stderr` is
-likewise computed for unit variance. Report these statistics only when the data
-truly have unit variance; otherwise supply `sigma_y` or `cov_y`. A sparse
+Use either `sigma_y` or `cov_y`, never both. With neither, the observations are
+modeled as independent Gaussian with one unknown common standard deviation `σ`.
+`σ` is profiled out at `σ̂² = RSS/n`, so the objective is the Gaussian
+`-2 log(L)` at `σ̂` and the estimate is the least-squares estimate.
+`param_stderr` then carries the scale `σ̂`; `chi2`, `chi2_ndf`, and `pvalue` are
+`NaN` because there is no absolute scale to test against; AIC/BIC count `σ̂` as
+one additional estimated parameter and are comparable between models fit to the
+same observations, independent of the unit of `y`. `result.stats.cost` records
+which objective was minimized: `:indexed_chi2` with uncertainties,
+`:indexed_gaussian_likelihood` without. Unweighted fits reject
+`parameter_priors` and `parameter_constraints` with `ArgumentError`. A sparse
 `cov_y` requires `derivatives=:finite`. Common
 parameter-control and solver keywords are listed under `fit_custom`. Mismatched
 lengths of `indices`, `y`, `sigma_y`, `cov_y`, or the model output raise
@@ -1049,27 +1089,33 @@ function fit_indexed_model(
     _assert_finite_observations("y", y_vec)
     length(indices) == length(y_vec) || throw(DimensionMismatch("indices and y must have equal length"))
     chi2_of_residual = _indexed_chi2(y_vec, sigma_y, cov_y, derivatives)
+    unweighted = chi2_of_residual === nothing
+    n = length(y_vec)
 
     objective = function (p)
         yhat = model(indices, p)
         length(yhat) == length(y_vec) || throw(DimensionMismatch("model output length must match y"))
-        return chi2_of_residual(y_vec .- yhat)
+        residual = y_vec .- yhat
+        unweighted && return _profiled_gaussian_minus2loglik(sum(abs2, residual), n)
+        return chi2_of_residual(residual)
     end
 
     problem = LikelihoodFitProblem(
         objective,
-        objective,
+        unweighted ? nothing : objective,
         p0;
         bounds=bounds,
         constraints=constraints,
         parameter_priors=parameter_priors,
         parameter_constraints=parameter_constraints,
         fixed_parameters=fixed_parameters,
-        nobs=length(y_vec),
-        cost_name=:indexed_chi2,
+        nobs=n,
+        n_profiled_parameters=unweighted ? 1 : 0,
+        cost_name=unweighted ? :indexed_gaussian_likelihood : :indexed_chi2,
         parameter_names=parameter_names,
         derivatives=derivatives,
     )
+    unweighted && _reject_unweighted_parameter_terms(problem, "sigma_y or cov_y")
     return fit(problem; maxiters, tol, initial_guesses, multistart, parameter_covariance, solver)
 end
 
@@ -1083,15 +1129,24 @@ With `parameter_map`, model `i` receives `p[parameter_map[i]]` instead.
 Per-dataset `sigma_y` entries are treated as physical standard deviations and
 must be finite and positive.
 
-The minimized objective is the summed chi-square without additive Gaussian
-normalization constants. AIC/BIC may compare models fit to the same datasets
-and uncertainty model, but not different uncertainty scales or datasets.
+With `sigma_y`, the minimized objective is the summed chi-square without
+additive Gaussian normalization constants. AIC/BIC may compare models fit to the
+same datasets and uncertainty model, but not different uncertainty scales or
+datasets.
 
-`sigma_y` is either `nothing` or one uncertainty vector (or `nothing`) per
-dataset. A `nothing` entry leaves that dataset unweighted: its raw squared
-residuals enter the objective with unit weight relative to the weighted
-datasets, and `chi2`, `chi2_ndf`, and `pvalue` then treat those observations as
-having variance one. `parameter_map[i]` contains one-based indices into the
+`sigma_y` is either `nothing` or one uncertainty vector per dataset. Without
+uncertainties (`sigma_y=nothing`, or every entry `nothing`), all observations of
+all datasets are modeled as independent Gaussian with one shared unknown
+standard deviation `σ`, profiled out at `σ̂² = RSS/n` over all datasets: the
+datasets must share one unit and one noise scale, otherwise supply `sigma_y`.
+`param_stderr` then carries `σ̂`, `chi2`, `chi2_ndf`, and `pvalue` are `NaN`,
+AIC/BIC count `σ̂` as one additional estimated parameter, and
+`parameter_priors` and `parameter_constraints` are rejected with
+`ArgumentError`. `result.stats.cost` records which objective was minimized:
+`:multi_chi2` with uncertainties, `:multi_gaussian_likelihood` without. Mixing
+`nothing` and uncertainty vectors raises `ArgumentError`, because weighted and
+unweighted datasets have no common scale.
+`parameter_map[i]` contains one-based indices into the
 global `p0` and defines the local parameter order passed to model `i`. Common
 parameter-control and solver keywords are listed under `fit_custom`. Empty
 dataset collections, out-of-range `parameter_map` indices, and non-finite
@@ -1140,6 +1195,9 @@ function fit_multi_model(
         length(x_sets[i]) == length(y_sets[i]) || throw(DimensionMismatch("dataset $i has mismatched x/y lengths"))
     end
     sigma_sets = _normalize_multi_sigma_sets(sigma_y, y_sets)
+    # _normalize_multi_sigma_sets rejects mixtures: either all or no dataset is weighted.
+    unweighted = all(isnothing, sigma_sets)
+    nobs = sum(length, y_sets)
 
     objective = function (p)
         total = zero(eltype(p))
@@ -1148,19 +1206,14 @@ function fit_multi_model(
             yhat = models[i](x_sets[i], local_p)
             length(yhat) == length(y_sets[i]) || throw(DimensionMismatch("model $i output length mismatch"))
             residual = y_sets[i] .- yhat
-            if sigma_sets[i] === nothing
-                total += sum(abs2, residual)
-            else
-                total += sum(abs2, residual ./ sigma_sets[i])
-            end
+            total += unweighted ? sum(abs2, residual) : sum(abs2, residual ./ sigma_sets[i])
         end
-        return total
+        return unweighted ? _profiled_gaussian_minus2loglik(total, nobs) : total
     end
 
-    nobs = sum(length, y_sets)
     problem = LikelihoodFitProblem(
         objective,
-        objective,
+        unweighted ? nothing : objective,
         p0;
         bounds=bounds,
         constraints=constraints,
@@ -1168,9 +1221,11 @@ function fit_multi_model(
         parameter_constraints=parameter_constraints,
         fixed_parameters=fixed_parameters,
         nobs=nobs,
-        cost_name=:multi_chi2,
+        n_profiled_parameters=unweighted ? 1 : 0,
+        cost_name=unweighted ? :multi_gaussian_likelihood : :multi_chi2,
         parameter_names=parameter_names,
         derivatives=derivatives,
     )
+    unweighted && _reject_unweighted_parameter_terms(problem, "sigma_y")
     return fit(problem; maxiters, tol, initial_guesses, multistart, parameter_covariance, solver)
 end

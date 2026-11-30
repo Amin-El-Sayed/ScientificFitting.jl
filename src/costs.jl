@@ -120,22 +120,26 @@ function _covariance_logdet(cov, n::Int)
     return _cholesky_logdet(F)
 end
 
+"""Gaussian `-2 log(L)` of `n` observations with one unknown common scale profiled out.
+
+No observation uncertainty: the Gaussian scale is unknown and is profiled out,
+sigma_hat^2 = RSS/n. Callers that form AIC/BIC must count sigma_hat as one
+additional estimated parameter. RSS = 0 makes the profiled scale degenerate
+(log 0 = -Inf); return NaN so AIC/BIC are visibly undefined instead of
+infinitely favorable.
+"""
+function _profiled_gaussian_minus2loglik(rss, n::Integer)
+    rss > 0 || return oftype(float(rss), NaN)
+    return n * (LOG2PI + log(rss / n) + 1)
+end
+
 function _gaussian_data_minus2loglik(problem::FitProblem, p::AbstractVector)
     n = length(problem.y)
     if problem.whitening !== nothing
         return n * LOG2PI + problem.whitening.logdet_covariance + _data_chi2(problem, p)
     end
     cov = _effective_covariance(problem, p)
-    if cov === nothing
-        # No observation uncertainty: the Gaussian scale is unknown and is
-        # profiled out, sigma_hat^2 = RSS/n. Callers that form AIC/BIC must
-        # count sigma_hat as one additional estimated parameter. RSS = 0
-        # makes the profiled scale degenerate (log 0 = -Inf); return NaN so
-        # AIC/BIC are visibly undefined instead of infinitely favorable.
-        rss = _data_chi2(problem, p)
-        rss > 0 || return oftype(float(rss), NaN)
-        return n * (LOG2PI + log(rss / n) + 1)
-    end
+    cov === nothing && return _profiled_gaussian_minus2loglik(_data_chi2(problem, p), n)
     return n * LOG2PI + _covariance_logdet(cov, n) + _data_chi2(problem, p)
 end
 
