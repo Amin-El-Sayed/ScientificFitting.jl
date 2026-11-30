@@ -107,10 +107,13 @@ end
 
 _distribution_logpdf(d, x) = logpdf(_with_logpdf(d, x), x)
 
-_distribution_logpdfs(d, data) = logpdf(d, data)
+_distribution_logpdfs(d, data) = _native_logpdfs(d, data)
 _distribution_logpdfs(d::MixtureLogAdapter, data) = _mixture_logpdfs(d.distribution, data)
 _distribution_logpdfs(d::MixtureModel, data) = isconcretetype(eltype(components(d))) ?
-    logpdf(d, data) : _mixture_logpdfs(d, data)
+    _native_logpdfs(d, data) : _mixture_logpdfs(d, data)
+_native_logpdfs(d, data) = logpdf(d, data)
+# Distributions deprecates `logpdf` of a univariate distribution on an array.
+_native_logpdfs(d::UnivariateDistribution, data::AbstractVector) = map(Base.Fix1(logpdf, d), data)
 
 """Combine p = exp(scale) * total without taking the logarithm of a zero weight."""
 function _merge_mixture_terms(scale, total, logs, weight)

@@ -954,7 +954,7 @@ end
 The covariance factorization happens here, once per fit, not once per
 objective evaluation.
 """
-function _indexed_chi2(y_vec::Vector{Float64}, sigma_y, cov_y)
+function _indexed_chi2(y_vec::Vector{Float64}, sigma_y, cov_y, derivatives::Symbol)
     if sigma_y !== nothing && cov_y !== nothing
         throw(ArgumentError("use either sigma_y or cov_y, not both"))
     elseif sigma_y !== nothing
@@ -967,8 +967,14 @@ function _indexed_chi2(y_vec::Vector{Float64}, sigma_y, cov_y)
         cov = _float_matrix(cov_y)
         size(cov) == (length(y_vec), length(y_vec)) || throw(DimensionMismatch("cov_y must be n x n"))
         _assert_covariance_matrix("cov_y", cov)
-        L = _stable_cholesky(cov).L
-        return residual -> sum(abs2, L \ residual)
+        if cov isa SparseMatrixCSC && derivatives != :finite
+            throw(ArgumentError(
+                "sparse cov_y requires derivatives=:finite or a dense cov_y; " *
+                "CHOLMOD cannot propagate dual numbers",
+            ))
+        end
+        factor = _stable_cholesky(cov)
+        return residual -> sum(abs2, _whiten_with_factor(factor, residual))
     end
     return residual -> sum(abs2, residual)
 end
@@ -1009,7 +1015,8 @@ Use either `sigma_y` or `cov_y`, never both. With neither, the objective is the
 raw sum of squared residuals: `chi2`, `chi2_ndf`, and `pvalue` then treat every
 observation as having variance one in the units of `y`, and `param_stderr` is
 likewise computed for unit variance. Report these statistics only when the data
-truly have unit variance; otherwise supply `sigma_y` or `cov_y`. Common
+truly have unit variance; otherwise supply `sigma_y` or `cov_y`. A sparse
+`cov_y` requires `derivatives=:finite`. Common
 parameter-control and solver keywords are listed under `fit_custom`. Mismatched
 lengths of `indices`, `y`, `sigma_y`, `cov_y`, or the model output raise
 `DimensionMismatch`; non-positive `sigma_y` entries raise `DomainError`; other
@@ -1041,7 +1048,7 @@ function fit_indexed_model(
     y_vec = _float_vector(y)
     _assert_finite_observations("y", y_vec)
     length(indices) == length(y_vec) || throw(DimensionMismatch("indices and y must have equal length"))
-    chi2_of_residual = _indexed_chi2(y_vec, sigma_y, cov_y)
+    chi2_of_residual = _indexed_chi2(y_vec, sigma_y, cov_y, derivatives)
 
     objective = function (p)
         yhat = model(indices, p)

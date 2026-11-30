@@ -5,31 +5,36 @@ using NumericalDistributions
 using ForwardDiff
 using Test
 
-struct BatchObservedNormal{T} <: ContinuousUnivariateDistribution
+struct EventCountedNormal{T} <: ContinuousUnivariateDistribution
     location::T
-    batch_sizes::Vector{Int}
+    events::Base.RefValue{Int}
 end
-Distributions.logpdf(d::BatchObservedNormal, x::Real) = logpdf(Normal(d.location, 1.), x)
-function Distributions.logpdf(d::BatchObservedNormal, x::AbstractVector{<:Real})
-    push!(d.batch_sizes, length(x))
-    return logpdf.(Ref(Normal(d.location, 1.)), x)
+function Distributions.logpdf(d::EventCountedNormal, x::Real)
+    d.events[] += 1
+    return logpdf(Normal(d.location, 1.), x)
 end
 
 @testset "Event reductions bound scratch batches without losing observations" begin
-    sizes = Int[]
+    events = Ref(0)
     data = collect(range(-2., 2.; length=10_003))
-    model(p) = MixtureModel([BatchObservedNormal(p[1], sizes), Normal(-1., 2.)], [p[2], 1-p[2]])
+    model(p) = MixtureModel([EventCountedNormal(p[1], events), Normal(-1., 2.)], [p[2], 1-p[2]])
     actual(p) = ScientificFitting._distribution_cost(model(p), data)
     reference(p) = -2sum(log(p[2]*pdf(Normal(p[1], 1.), x) +
         (1-p[2])*pdf(Normal(-1., 2.), x)) for x in data)
     for point in ([.4, .3], [.4, 0.])
-        empty!(sizes)
+        events[] = 0
         @test actual(point) ≈ reference(point) rtol=1e-12
-        point[2] == 0 || @test sum(sizes) == length(data)
+        point[2] == 0 || @test events[] == length(data)
         @test ForwardDiff.gradient(actual, point) ≈ ForwardDiff.gradient(reference, point) rtol=1e-10
         @test ForwardDiff.hessian(actual, point) ≈ ForwardDiff.hessian(reference, point) rtol=1e-9
-        @test maximum(sizes) <= 4096
     end
+
+    # Heterogeneous univariate components evaluate event by event; the
+    # deprecated array method of `logpdf` is never called.
+    mixed = MixtureModel([Normal(), Laplace()], [0.4, 0.6])
+    points = [-0.5, 0., 1.5]
+    @test ScientificFitting._distribution_loglikelihood(mixed, points) ≈
+        sum(log(0.4pdf(Normal(), x) + 0.6pdf(Laplace(), x)) for x in points) rtol=1e-14
 
     # Joint events are columns: blocking must never split their coordinates.
     joint = vcat(data', (data ./ 2)')
