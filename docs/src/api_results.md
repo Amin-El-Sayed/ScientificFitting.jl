@@ -50,7 +50,7 @@ ScientificFitting.predict
 | `chi2` | Chi-square or deviance goodness-of-fit statistic, otherwise `NaN`. |
 | `chi2_ndf` | `chi2 / ndf` when defined. |
 | `ndf` | Observations plus Gaussian parameter-term dimensions (one per scalar prior, `q` per correlated constraint on `q` parameters) minus free parameters ([Degrees Of Freedom](statistics.md#Degrees-Of-Freedom)). |
-| `pvalue` | Upper-tail chi-square probability when a reference distribution exists. |
+| `pvalue` | Upper-tail chi-square probability when a reference distribution exists; `NaN` without observation uncertainties ([Goodness Of Fit](statistics.md#Goodness-Of-Fit)). |
 | `aic`, `bic` | Information criteria; meaningful only for compatible likelihood normalizations. |
 
 An arbitrary custom loss has no likelihood interpretation, and for
