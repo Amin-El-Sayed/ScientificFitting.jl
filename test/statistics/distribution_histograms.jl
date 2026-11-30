@@ -133,6 +133,12 @@ end
     @test cdf_cost(p) ≈ quad_cost(p) atol=1e-8
     @test ForwardDiff.gradient(cdf_cost, p) ≈ ForwardDiff.gradient(quad_cost, p) rtol=1e-7
     @test ForwardDiff.hessian(cdf_cost, p) ≈ ForwardDiff.hessian(quad_cost, p) rtol=1e-6
+    # An infinite bin expectation leaves the Poisson support: infinite cost.
+    # A NaN expectation is a defect and raises.
+    unbounded = ScientificFitting.DistributionHistogram(bins.edges, bins.counts, Inf, :cdf, 1e-9)
+    undefined = ScientificFitting.DistributionHistogram(bins.edges, bins.counts, NaN, :cdf, 1e-9)
+    @test ScientificFitting._distribution_cost(normal(p), unbounded) == Inf
+    @test_throws ArgumentError ScientificFitting._distribution_cost(normal(p), undefined)
 
     # Log bin probabilities must survive ordinary probability underflow.
     tail = ScientificFitting.DistributionHistogram([40., 40.1], [1.], 1., :cdf, 1e-8)

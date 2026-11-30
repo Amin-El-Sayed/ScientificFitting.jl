@@ -529,7 +529,7 @@ end
 function _assert_covariance_matrix(name::AbstractString, cov::AbstractMatrix)
     dense = Matrix{Float64}(cov)
     _assert_finite_matrix(name, dense)
-    isapprox(dense, dense'; rtol=1e-12, atol=1e-12) ||
+    isapprox(dense, dense'; rtol=1e-12, atol=0.0) ||
         throw(ArgumentError("$name must be symmetric"))
     try
         cholesky(Symmetric(dense))
@@ -541,7 +541,7 @@ end
 
 function _assert_covariance_matrix(name::AbstractString, cov::SparseMatrixCSC{Float64, Int})
     _assert_finite_matrix(name, cov)
-    isapprox(cov, cov'; rtol=1e-12, atol=1e-12) ||
+    isapprox(cov, cov'; rtol=1e-12, atol=0.0) ||
         throw(ArgumentError("$name must be symmetric"))
     try
         cholesky(Symmetric(cov))
@@ -560,6 +560,7 @@ function _normalize_bounds(bounds, nparams::Int)
     upper = _float_vector(bounds[2])
     length(lower) == nparams || throw(DimensionMismatch("lower bounds length must equal parameter count"))
     length(upper) == nparams || throw(DimensionMismatch("upper bounds length must equal parameter count"))
+    (any(isnan, lower) || any(isnan, upper)) && throw(DomainError((lower, upper), "bounds must not contain NaN"))
     any(lower .> upper) && throw(DomainError((lower, upper), "each lower bound must be <= corresponding upper bound"))
     # Fully infinite bounds are the same problem as no bounds; drop them so
     # the unbounded fast path stays eligible.

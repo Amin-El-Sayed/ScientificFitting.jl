@@ -157,6 +157,7 @@ function _refit_with_fixed(result::LikelihoodFitResult, fixed::Vector{FixedParam
         cost_name=problem.cost_name,
         parameter_names=problem.parameter_names,
         derivatives=problem.derivatives,
+        bootstrap_resampler=problem.bootstrap_resampler,
     )
 
     return fit(
@@ -191,9 +192,10 @@ function _profile_refit_cost(result, fixed::Vector{FixedParameter}; on_failure::
         profiled.converged || error("profile refit did not converge: $(profiled.message)")
         return Float64(profiled.stats.cost_min)
     catch err
-        on_failure == :throw && rethrow(err)
-        on_failure == :inf && return Inf
-        throw(ArgumentError("on_failure must be :inf or :throw"))
+        # `on_failure` is validated by `profile` and `contour` before any refit.
+        err isa InterruptException && rethrow()
+        on_failure == :inf || rethrow()
+        return Inf
     end
 end
 

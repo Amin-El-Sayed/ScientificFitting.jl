@@ -85,8 +85,8 @@ end
 """Run one fit per candidate start and keep the preferred result.
 
 `run_candidate(candidate_problem)` performs the actual fit. Candidate errors
-are swallowed; if no candidate produces a result, the last error (or a generic
-failure) is thrown.
+are swallowed, except an interrupt, which is rethrown; if no candidate produces
+a result, the last error (or a generic failure) is thrown.
 """
 function _fit_over_candidates(run_candidate, problem, initial_guesses, multistart::Int)
     best_result = nothing
@@ -96,6 +96,7 @@ function _fit_over_candidates(run_candidate, problem, initial_guesses, multistar
             result = run_candidate(_with_p0(problem, candidate))
             _prefer_fit(result, best_result) && (best_result = result)
         catch err
+            err isa InterruptException && rethrow()
             last_error = err
         end
     end

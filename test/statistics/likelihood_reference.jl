@@ -1,6 +1,7 @@
 using Distributions
 using ScientificFitting
 using LinearAlgebra
+using SparseArrays
 using SpecialFunctions
 using Statistics
 using Test
@@ -42,6 +43,13 @@ end
         @test isapprox(result.stats.pvalue, ccdf(Chisq(ndf), expected_gof); atol=2e-8, rtol=2e-8)
         @test isapprox(result.stats.aic, expected_cost + 2.0; atol=2e-8, rtol=2e-8)
         @test isapprox(result.stats.bic, expected_cost + log(length(counts)); atol=2e-8, rtol=2e-8)
+
+        # An infinite expectation is outside the support (infinite cost); NaN is a model defect.
+        @test result.problem.objective([Inf]) == Inf
+        @test_throws ArgumentError result.problem.objective([NaN])
+        # regression: field-by-field copy dropped the resampler
+        refit = ScientificFitting._refit_with_fixed(result, [FixedParameter(1, muhat)])
+        @test refit.problem.bootstrap_resampler === result.problem.bootstrap_resampler
     end
 
     @testset "Poisson goodness of fit includes auxiliary Gaussian data" begin
@@ -228,4 +236,33 @@ end
         @test result.stats.ndf == ndf
         @test isapprox(result.stats.pvalue, ccdf(Chisq(ndf), chi2); atol=2e-8, rtol=2e-8)
     end
+end
+
+@testset "Indexed fit with sparse cov_y matches generalized least squares" begin
+    x = collect(range(0.0, 3.5; length=8))
+    y = @. 0.8 * x - 0.3 + 0.05 * sin(3 * x)
+    n = length(x)
+    diagonal = collect(range(0.02, 0.09; length=n))
+    offdiagonal = fill(0.008, n - 1)
+    cov_sparse = spdiagm(-1 => offdiagonal, 0 => diagonal, 1 => offdiagonal)
+    cov_dense = Matrix(cov_sparse)
+    # The defect only appears when CHOLMOD permutes; make sure this case does.
+    @test cholesky(Symmetric(cov_sparse)).p != 1:n
+
+    X = hcat(x, ones(n))
+    fisher = X' * (cov_dense \ X)
+    params = fisher \ (X' * (cov_dense \ y))
+    residuals = y .- X * params
+    chi2 = residuals' * (cov_dense \ residuals)
+    linear(t, p) = @. p[1] * t + p[2]
+
+    sparse_fit = fit_indexed_model(linear, x, y; p0=[1.0, 0.0], cov_y=cov_sparse, derivatives=:finite)
+    dense_fit = fit_indexed_model(linear, x, y; p0=[1.0, 0.0], cov_y=cov_dense, derivatives=:finite)
+    dense_ad_fit = fit_indexed_model(linear, x, y; p0=[1.0, 0.0], cov_y=cov_dense)
+    for result in (sparse_fit, dense_fit, dense_ad_fit)
+        @test result.converged
+        @test isapprox(result.params, params; rtol=1e-8)
+        @test isapprox(result.stats.chi2, chi2; rtol=1e-8)
+    end
+    @test_throws ArgumentError fit_indexed_model(linear, x, y; p0=[1.0, 0.0], cov_y=cov_sparse)
 end

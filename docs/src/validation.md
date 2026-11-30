@@ -39,7 +39,10 @@ supplied uncertainties
   independent NumPy/SciPy/iminuit implementation (`lhcb_reference.py`,
   including a MINOS interval) whose results the documented fit reproduces.
 - Results for fits with x uncertainties differ reproducibly but slightly from
-  ODR-convention tools (`scipy.odr`, kafe2, York); the difference and its
+  `scipy.odr` and York fits, which omit the log-determinant term of the
+  effective-variance objective or minimize over the latent true x values;
+  kafe2 uses the same cost convention as ScientificFitting by default
+  (`add_determinant_cost=True`). The differences and their
   Monte-Carlo quantification are derived in the
   [Statistics Reference](statistics.md#Relation-To-ODR-And-The-York-Method).
 - The residual-structure diagnostics are calibrated by construction:

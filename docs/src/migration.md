@@ -27,8 +27,10 @@ Concept-for-concept translations for the most common starting points.
 | `output.beta` | `result.params` |
 | `output.sd_beta` | `result.param_stderr` — odr always rescales by ``\chi^2/\mathrm{ndf}`` (`res_var`); pass `scale_covariance=:always` to reproduce that convention |
 
-Fitted values differ slightly by construction: odr omits the log-determinant
-term of the effective-variance objective; see
+Fitted values differ slightly by construction: odr minimizes over the latent
+true x values, the exact functional errors-in-variables profile likelihood,
+while ScientificFitting minimizes the effective-variance objective including
+its log-determinant term; see
 [Cross-Checking Against ODR-Convention Tools](@ref) below.
 
 ## From lmfit
@@ -65,11 +67,13 @@ term of the effective-variance objective; see
 
 ## Cross-Checking Against ODR-Convention Tools
 
-`scipy.odr`, kafe2, and York-style line fits use the effective-variance
-objective **without** its log-determinant term; ScientificFitting keeps the
-term because the effective covariance is parameter-dependent. Expect small,
-reproducible differences in x-error fits — neither convention is
-systematically better in the checked configurations, and with `sigma_x` alone
-the determinant term is required for a well-posed problem. Derivation and
+ScientificFitting minimizes the effective-variance objective including its
+log-determinant term, because the effective covariance is
+parameter-dependent; kafe2 uses the same cost convention by default
+(`add_determinant_cost=True`). York-style line fits minimize the quadratic
+form alone, and `scipy.odr` minimizes over the latent true x values; for a
+straight line these two coincide. Expect small, reproducible differences in
+x-error fits against `scipy.odr` and York — neither convention is
+systematically better in the checked configurations. Derivation and
 Monte-Carlo numbers:
 [Statistics Reference](statistics.md#Relation-To-ODR-And-The-York-Method).

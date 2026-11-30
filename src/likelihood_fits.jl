@@ -518,13 +518,16 @@ function fit_likelihood_model(
     return fit_custom(objective; p0=p0, nobs=length(y_vec), cost_name=cost_name, kwargs...)
 end
 
-# Returns `nothing` for expectations outside the model support (negative or
-# non-finite entries): the objective maps that to infinite cost so the
-# optimizer backs away instead of dying inside a line search.
+# Returns `nothing` for expectations outside the Poisson support (negative or
+# infinite entries): callers map that to infinite cost so the optimizer backs
+# away instead of dying inside a line search. NaN is a model defect, not a
+# support violation, and raises.
 function _nonnegative_expectation(mu, n::Int)
     values = collect(mu)
     length(values) == n || throw(DimensionMismatch("model expectation length must match observations"))
-    all(v -> isfinite(v) && v >= 0, values) || return nothing
+    i = findfirst(isnan, values)
+    i === nothing || throw(ArgumentError("model returned a NaN expectation at index $i"))
+    all(v -> 0 <= v < Inf, values) || return nothing
     return values
 end
 
@@ -606,8 +609,9 @@ goodness-of-fit fields are `NaN`. A zero expectation with a positive observation
 has infinite cost; a zero observation contributes `2mu`, without a probability floor.
 Common parameter-control and solver keywords are listed under `fit_custom`.
 Length mismatches raise `DimensionMismatch`; negative counts raise
-`DomainError`. A model expectation that is negative or not finite has
-infinite cost at that parameter point, so the optimizer backs away; only a
+`DomainError`. A model expectation that is negative or infinite has
+infinite cost at that parameter point, so the optimizer backs away; a NaN
+expectation raises `ArgumentError`; only a
 start value with non-finite cost raises an error; other invalid input, such as non-finite values or
 non-integer counts, raises `ArgumentError`. Returns `LikelihoodFitResult`.
 """
@@ -657,8 +661,9 @@ the bins; use `fit_histogram_density` when ScientificFitting should perform that
 integration. Common parameter-control and solver keywords are listed under
 `fit_custom`. Length mismatches raise `DimensionMismatch`; edges that are not
 strictly increasing or negative counts raise `DomainError`; other invalid
-input raises `ArgumentError`. A negative or non-finite expected count has
-infinite cost at that parameter point rather than raising. Returns
+input raises `ArgumentError`. A negative or infinite expected count has
+infinite cost at that parameter point rather than raising; a NaN expected
+count raises `ArgumentError`. Returns
 `LikelihoodFitResult`.
 Exactly zero expectations follow the same support and goodness-of-fit rules as
 [`fit_poisson_model`](@ref).
@@ -949,7 +954,7 @@ end
 The covariance factorization happens here, once per fit, not once per
 objective evaluation.
 """
-function _indexed_chi2(y_vec::Vector{Float64}, sigma_y, cov_y)
+function _indexed_chi2(y_vec::Vector{Float64}, sigma_y, cov_y, derivatives::Symbol)
     if sigma_y !== nothing && cov_y !== nothing
         throw(ArgumentError("use either sigma_y or cov_y, not both"))
     elseif sigma_y !== nothing
@@ -962,8 +967,14 @@ function _indexed_chi2(y_vec::Vector{Float64}, sigma_y, cov_y)
         cov = _float_matrix(cov_y)
         size(cov) == (length(y_vec), length(y_vec)) || throw(DimensionMismatch("cov_y must be n x n"))
         _assert_covariance_matrix("cov_y", cov)
-        L = _stable_cholesky(cov).L
-        return residual -> sum(abs2, L \ residual)
+        if cov isa SparseMatrixCSC && derivatives != :finite
+            throw(ArgumentError(
+                "sparse cov_y requires derivatives=:finite or a dense cov_y; " *
+                "CHOLMOD cannot propagate dual numbers",
+            ))
+        end
+        factor = _stable_cholesky(cov)
+        return residual -> sum(abs2, _whiten_with_factor(factor, residual))
     end
     return residual -> sum(abs2, residual)
 end
@@ -1004,7 +1015,8 @@ Use either `sigma_y` or `cov_y`, never both. With neither, the objective is the
 raw sum of squared residuals: `chi2`, `chi2_ndf`, and `pvalue` then treat every
 observation as having variance one in the units of `y`, and `param_stderr` is
 likewise computed for unit variance. Report these statistics only when the data
-truly have unit variance; otherwise supply `sigma_y` or `cov_y`. Common
+truly have unit variance; otherwise supply `sigma_y` or `cov_y`. A sparse
+`cov_y` requires `derivatives=:finite`. Common
 parameter-control and solver keywords are listed under `fit_custom`. Mismatched
 lengths of `indices`, `y`, `sigma_y`, `cov_y`, or the model output raise
 `DimensionMismatch`; non-positive `sigma_y` entries raise `DomainError`; other
@@ -1036,7 +1048,7 @@ function fit_indexed_model(
     y_vec = _float_vector(y)
     _assert_finite_observations("y", y_vec)
     length(indices) == length(y_vec) || throw(DimensionMismatch("indices and y must have equal length"))
-    chi2_of_residual = _indexed_chi2(y_vec, sigma_y, cov_y)
+    chi2_of_residual = _indexed_chi2(y_vec, sigma_y, cov_y, derivatives)
 
     objective = function (p)
         yhat = model(indices, p)

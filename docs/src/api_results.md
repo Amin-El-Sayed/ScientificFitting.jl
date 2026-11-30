@@ -147,8 +147,8 @@ bootstrap, all on the scale of `param_stderr`; the methods are derived in
 | `:bootstrap` | Empirical `(1 - level) / 2` and `(1 + level) / 2` quantiles over the bootstrap refits | `nsamples` refits |
 
 `level` is the nominal two-sided coverage probability in (0, 1); the default
-0.6827 matches `param_stderr` and `threshold = 1`, and 0.9545 corresponds to
-two sigma. `parameter` is the 1-based index into `result.params`, or a
+0.6827 matches the one-sigma convention of `param_stderr` and `threshold = 1`
+(``z \approx 1``), and 0.9545 corresponds to two sigma. `parameter` is the 1-based index into `result.params`, or a
 `Symbol` or string for likelihood fits that store `parameter_names`. The scan
 controls `values`, `npoints`, `nsigma`, `adaptive`, `max_refinements`,
 `max_points`, and `on_failure` apply only to `:profile`, whose threshold

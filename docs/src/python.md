@@ -231,8 +231,10 @@ that uses them — `npoints`/`nsigma`/`adaptive` to `method="profile"`,
 integer seed makes the resampling reproducible. The raw parameter samples
 come from `result.parametric_bootstrap(nsamples=999, seed=None)`, whose
 `params` array has one row per successful refit and whose `n_failed` counts
-dropped refits. Fits with x uncertainties, error components, parameter
-priors, or constraints refuse to resample; the
+dropped refits. Fits with x uncertainties, error components, a whitening
+operator (including `exponential_whitening`), parameter priors, or
+constraints refuse to resample, as do `fit_custom`, `fit_likelihood_model`,
+and the unbinned fits, which define no simulation rule; the
 [statistics reference](statistics.md#Bootstrap-Intervals) states why.
 
 ## Customize With Matplotlib

@@ -577,14 +577,26 @@ using Test
         @test strings(2.5999, 0.0004217) == ("2.59990", "0.00042")
         @test strings(-0.0031, 0.095) == ("-0.003", "0.095")
         @test strings(5284.7386, 0.2432334) == ("5284.74", "0.24")
+        # Rounding the error into the next decade moves the decimal place.
+        @test strings(0.996, 0.0996) == ("1.00", "0.10")
+        @test strings(123.4, 99.6) == ("120", "100")
+        # A value that rounds to zero carries no sign.
+        @test strings(-0.001, 0.1) == ("0.00", "0.10")
+        # Fixed-point range: 1e-5 <= err < 1e6.
+        @test strings(1.0, 1.0e-5) == ("1.000000", "0.000010")
+        @test strings(3.0e6, 9.9e5) == ("3000000", "990000")
         # The finer side of an asymmetric pair fixes the decimal place.
         @test strings(4.75, 0.78, 0.91) == ("4.75", "0.78", "0.91")
         @test strings(4.75, 0.078, 0.91) == ("4.750", "0.078", "0.910")
+        @test strings(4.75, 0.0996, 0.91) == ("4.75", "0.10", "0.91")
+        @test strings(-0.001, 0.1, 0.2) == ("0.00", "0.10", "0.20")
         # No compact fixed-point form: fall back to plain significant digits.
         @test strings(7.0, 0.0) == ("7.0", "0.0")
         @test strings(7.0, NaN) == ("7.0", "NaN")
         @test strings(1.23456e-5, 2.3e-7) == ("1.2346e-5", "2.3e-7")
         @test strings(3.2e7, 2.5e6) == ("3.2e7", "2.5e6")
+        @test strings(1.0, 5.0e-6) == ("1.0", "5.0e-6")
+        @test strings(3.0e6, 1.0e6) == ("3.0e6", "1.0e6")
     end
 
     @testset "Plotting extension boundary" begin

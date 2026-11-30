@@ -1,24 +1,61 @@
 function _safe_condition_number(matrix)
     isempty(matrix) && return NaN
+    # A covariance with infinite variances (unidentified directions) has no
+    # finite condition number.
+    all(isfinite, matrix) || return Inf
     values = svdvals(Matrix{Float64}(matrix))
     isempty(values) && return NaN
     smallest = minimum(values)
     return smallest > 0 ? maximum(values) / smallest : Inf
 end
 
+"""
+    _stable_symmetric_inverse(H; rtol=1e-12) -> Matrix{Float64}
+
+Inverse of the symmetric curvature matrix `H` (Fisher matrix or cost Hessian;
+callers apply the factor 2 or the chi2/ndf scale), with unidentified
+directions reported as infinite uncertainty.
+
+Identifiability is judged on the unit-free matrix `S = D H D` with
+`D = diag(H)^(-1/2)` (entries with `H[i,i] <= 0` use `D[i,i] = 1`), so that
+rescaling a parameter does not change the verdict. An eigenvalue of `S` with
+`|λ| <= max(rtol * maximum(|λ|), eps())` is a null direction: the cost is
+flat along it to working precision.
+
+- No null direction: the inverse via Cholesky when `H` is positive definite,
+  otherwise the full eigen inverse (negative variances then expose a saddle).
+- Null directions present: a parameter whose component in any null
+  eigenvector exceeds `sqrt(eps())` in magnitude is unidentified. Its
+  variance is `Inf` and its covariances with every other parameter are `NaN`
+  (undefined, not zero). The remaining block is the inverse restricted to
+  the identified eigendirections, which is exact for parameters orthogonal
+  to the null space.
+
+A non-finite `H` gives an all-`NaN` matrix.
+"""
 function _stable_symmetric_inverse(matrix; rtol::Real=1e-12)
     sym = Symmetric(Matrix{Float64}(matrix))
-    try
-        return cholesky(sym) \ Matrix{Float64}(I, size(sym))
-    catch
-        eigen_decomp = eigen(sym)
-        values = eigen_decomp.values
-        vectors = eigen_decomp.vectors
-        scale = maximum(abs, values; init=0.0)
-        cutoff = max(scale * rtol, eps(Float64))
-        inv_values = [abs(v) > cutoff ? 1.0 / v : 0.0 for v in values]
-        return Matrix{Float64}(vectors * Diagonal(inv_values) * vectors')
+    all(isfinite, sym) || return fill(NaN, size(sym))
+    d = [h > 0 ? inv(sqrt(h)) : 1.0 for h in diag(sym)]
+    eigen_decomp = eigen(Symmetric(d .* sym .* d'))
+    values = eigen_decomp.values
+    vectors = eigen_decomp.vectors
+    cutoff = max(maximum(abs, values; init=0.0) * rtol, eps(Float64))
+    null = abs.(values) .<= cutoff
+    if !any(null)
+        factor = cholesky(sym; check=false)
+        issuccess(factor) && return factor \ Matrix{Float64}(I, size(sym))
     end
+    identified = .!null
+    Vd = d .* vectors[:, identified]
+    cov = Matrix{Float64}(Vd * Diagonal(1.0 ./ values[identified]) * Vd')
+    unidentified = vec(any(abs.(vectors[:, null]) .> sqrt(eps(Float64)); dims=2))
+    cov[unidentified, :] .= NaN
+    cov[:, unidentified] .= NaN
+    for i in findall(unidentified)
+        cov[i, i] = Inf
+    end
+    return cov
 end
 
 function _active_bound_indices(bounds, params::AbstractVector; atol::Real=1e-8)

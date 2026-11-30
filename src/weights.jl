@@ -254,7 +254,7 @@ end
 function _stable_cholesky(cov::AbstractMatrix)
     cov_values = Matrix{Float64}(_finite_value.(cov))
     all(isfinite, cov_values) || throw(ArgumentError("covariance matrix must contain only finite values"))
-    isapprox(cov_values, cov_values'; rtol=1e-12, atol=1e-12) ||
+    isapprox(cov_values, cov_values'; rtol=1e-12, atol=0.0) ||
         throw(ArgumentError("covariance matrix must be symmetric"))
     cov_sym = Symmetric(Matrix(cov))
     try
@@ -266,7 +266,7 @@ end
 
 function _stable_cholesky(cov::SparseMatrixCSC{Float64, Int})
     all(isfinite, nonzeros(cov)) || throw(ArgumentError("covariance matrix must contain only finite values"))
-    isapprox(cov, cov'; rtol=1e-12, atol=1e-12) ||
+    isapprox(cov, cov'; rtol=1e-12, atol=0.0) ||
         throw(ArgumentError("covariance matrix must be symmetric"))
     try
         return cholesky(Symmetric(cov))
@@ -529,10 +529,13 @@ end
 
 function _standard_errors_from_covariance(cov::AbstractMatrix)
     variances = diag(cov)
-    scale = maximum(abs, variances; init=0.0)
-    tolerance = max(scale, 1.0) * 1e-10
+    # An infinite variance (unidentified parameter) gives Inf and NaN gives NaN.
+    # Rounding in a computed covariance scales with its largest finite variance,
+    # not with the variance of each parameter: a negative variance within 1e-10
+    # of that scale is rounding and gives 0, a larger one gives NaN.
+    tolerance = 1e-10 * maximum(v -> isfinite(v) ? abs(v) : 0.0, variances; init=0.0)
     return map(variances) do variance
-        !isfinite(variance) || variance < -tolerance ? NaN : sqrt(max(variance, 0.0))
+        isnan(variance) || variance < -tolerance ? NaN : sqrt(max(variance, 0.0))
     end
 end
 

@@ -220,8 +220,8 @@ Parameter lines round to the uncertainty: the error keeps two significant
 digits and the value is cut at the same decimal place (`15.56 +/- 0.11`).
 The result panels of the plot functions follow the same rule. `sigdigits`
 controls the statistics lines, and parameter lines fall back to it when the
-uncertainty has no compact fixed-point form (non-finite, zero, below `1e-6`,
-or at `1e5` and above).
+uncertainty has no compact fixed-point form (non-finite, zero, below `1e-5`,
+or at `1e6` and above).
 """
 function report_text(report::FitReport; sigdigits::Int=6)
     return join(_report_lines(report; sigdigits=sigdigits), "\n")
