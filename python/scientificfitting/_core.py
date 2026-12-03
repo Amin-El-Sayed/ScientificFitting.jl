@@ -486,8 +486,11 @@ def fit_multi_model(models, xs, ys, *, p0, sigma_y=None, parameter_map=None, **o
     Each model receives `(x, **parameters)`. By default it receives all global
     names. `parameter_map` optionally supplies one mapping per dataset from
     local argument names to names in `p0`, e.g. `{"gain": "shared_gain",
-    "offset": "offset_a"}`. `sigma_y` contains one scalar/vector (or None)
-    per dataset. The shared core performs one joint fit, not separate fits.
+    "offset": "offset_a"}`. `sigma_y` is either None — all datasets are then
+    modeled with one shared Gaussian scale, profiled out as in the Julia core —
+    or one scalar/vector per dataset; mixing uncertain and uncertainty-free
+    datasets is rejected by the core because they share no scale. The shared
+    core performs one joint fit, not separate fits.
     """
     names, start = _start(p0)
     if not models or len(models) != len(xs) or len(models) != len(ys):

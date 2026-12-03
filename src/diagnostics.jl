@@ -430,12 +430,13 @@ function _goodness_of_fit_findings(stats::FitStatistics)
     return findings
 end
 
-function _xy_diagnostic_findings(result::FitResult)
-    pulls = _data_pull_values(result)
+"""Max-|pull| checks. Without observation uncertainties the "pulls" are raw
+residuals in units of y, so their magnitude has no statistical meaning and no
+finding is produced; the sign and correlation checks stay scale-invariant."""
+function _pull_magnitude_findings(result::FitResult, pulls::AbstractVector)
     findings = DiagnosticFinding[]
-    isempty(pulls) && return findings
+    _is_unweighted(result.problem) && return findings
     n = length(pulls)
-
     max_pull_index = argmax(abs.(pulls))
     max_abs_pull = abs(pulls[max_pull_index])
     max_pull_x = result.problem.x[max_pull_index]
@@ -471,6 +472,14 @@ function _xy_diagnostic_findings(result::FitResult)
             ),
         )
     end
+    return findings
+end
+
+function _xy_diagnostic_findings(result::FitResult)
+    pulls = _data_pull_values(result)
+    isempty(pulls) && return DiagnosticFinding[]
+    n = length(pulls)
+    findings = _pull_magnitude_findings(result, pulls)
 
     # Wald-Wolfowitz runs test on the pull signs. The z-statistic keeps the
     # false-positive rate sample-size independent; a fixed run-length or
@@ -566,6 +575,9 @@ reflects only the checks that ran.
 For a `FitResult`, the report combines the findings recorded at fit time with
 parameter-correlation, goodness-of-fit, and residual-pattern checks (largest
 pull against a Bonferroni limit, a sign-runs test, and lag-1 autocorrelation).
+Without observation uncertainties the residuals carry the unit of y: the
+largest-pull check is skipped and, with `pvalue = NaN`, so are the p-value
+checks; the scale-invariant sign and autocorrelation checks still run.
 For any other result with a `diagnostics` field, such as a
 `LikelihoodFitResult`, the residual-pattern checks are omitted because there
 are no x-y residuals; the correlation check runs only when the result has a

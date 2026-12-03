@@ -266,3 +266,98 @@ end
     end
     @test_throws ArgumentError fit_indexed_model(linear, x, y; p0=[1.0, 0.0], cov_y=cov_sparse)
 end
+
+@testset "Unweighted indexed and multi fits profile one Gaussian scale" begin
+    # Without sigma_y/cov_y the common Gaussian scale is profiled at
+    # sigma_hat^2 = RSS/n; the reference is ordinary least squares by hand.
+    t = collect(1.0:10.0)
+    y = [1.1, 2.3, 2.8, 4.2, 5.1, 5.7, 7.3, 7.9, 9.2, 9.8]
+    n = length(y)
+    line = (s, p) -> p[1] .* s .+ p[2]
+    level = (s, p) -> fill(p[1], length(s))
+    profiled_minus2loglik(rss, nobs) = nobs * (log(2pi) + log(rss / nobs) + 1)
+
+    X = hcat(t, ones(n))
+    beta = (X' * X) \ (X' * y)
+    rss = sum(abs2, y .- X * beta)
+    stderr = sqrt.(rss / n .* diag(inv(X' * X)))
+    cost = profiled_minus2loglik(rss, n)
+
+    @testset "OLS hand formula" begin
+        result = fit_indexed_model(line, t, y; p0=[1.0, 0.0])
+        @test result.converged
+        @test result.stats.cost == :indexed_gaussian_likelihood
+        @test isapprox(result.params, beta; rtol=1e-8)
+        @test isapprox(result.param_stderr, stderr; rtol=1e-6)
+        @test isapprox(result.stats.minus2loglik_min, cost; rtol=1e-9)
+        # sigma_hat counts as a third estimated parameter; ndf counts p only.
+        @test isapprox(result.stats.aic, cost + 2 * 3; rtol=1e-9)
+        @test isapprox(result.stats.bic, cost + log(n) * 3; rtol=1e-9)
+        @test result.stats.ndf == n - 2
+        @test isnan(result.stats.chi2)
+        @test isnan(result.stats.chi2_ndf)
+        @test isnan(result.stats.pvalue)
+    end
+
+    @testset "Equivalent to the unweighted fit_model Gaussian likelihood" begin
+        indexed = fit_indexed_model(line, t, y; p0=[1.0, 0.0])
+        gaussian = fit_model(line, t, y; p0=[1.0, 0.0], cost=:gaussian_likelihood)
+        @test isapprox(indexed.params, gaussian.params; rtol=1e-6)
+        @test isapprox(indexed.param_stderr, gaussian.param_stderr; rtol=1e-6)
+        @test isapprox(indexed.stats.minus2loglik_min, gaussian.stats.minus2loglik_min; rtol=1e-6)
+        @test isapprox(indexed.stats.aic, gaussian.stats.aic; rtol=1e-6)
+        @test isapprox(indexed.stats.bic, gaussian.stats.bic; rtol=1e-6)
+    end
+
+    @testset "Model comparison is invariant under a change of unit" begin
+        level_rss = sum(abs2, y .- sum(y) / n)
+        # AIC_line - AIC_level = n log(RSS_line / RSS_level) + 2 (one extra slope).
+        delta_aic = n * log(rss / level_rss) + 2
+        fits = map((1.0, 1000.0)) do scale
+            (fit_indexed_model(line, t, scale .* y; p0=[1.0, 0.0]),
+             fit_indexed_model(level, t, scale .* y; p0=[1.0]))
+        end
+        for (line_fit, level_fit) in fits
+            @test isapprox(line_fit.stats.aic - level_fit.stats.aic, delta_aic; rtol=1e-9)
+            @test isnan(line_fit.stats.pvalue)
+            @test isnan(level_fit.stats.pvalue)
+        end
+        @test isapprox(fits[2][1].param_stderr, 1000 .* fits[1][1].param_stderr; rtol=1e-6)
+    end
+
+    @testset "All-unweighted multi-fit shares one scale: stacked OLS" begin
+        t1 = collect(0.0:1.0:5.0)
+        t2 = collect(0.5:1.0:4.5)
+        y1 = [0.9, 3.2, 4.8, 7.1, 9.2, 10.8]
+        y2 = [2.1, 3.9, 6.2, 7.8, 10.1]
+        Xs = vcat(hcat(t1, ones(length(t1))), hcat(t2, ones(length(t2))))
+        ys = vcat(y1, y2)
+        N = length(ys)
+        beta_s = (Xs' * Xs) \ (Xs' * ys)
+        rss_s = sum(abs2, ys .- Xs * beta_s)
+        cost_s = profiled_minus2loglik(rss_s, N)
+
+        for sigma_y in (nothing, [nothing, nothing])
+            result = fit_multi_model([line, line], [t1, t2], [y1, y2]; p0=[1.0, 0.0], sigma_y)
+            @test result.converged
+            @test result.stats.cost == :multi_gaussian_likelihood
+            @test isapprox(result.params, beta_s; rtol=1e-8)
+            @test isapprox(result.param_stderr, sqrt.(rss_s / N .* diag(inv(Xs' * Xs))); rtol=1e-6)
+            @test isapprox(result.stats.aic, cost_s + 2 * 3; rtol=1e-9)
+            @test isapprox(result.stats.bic, cost_s + log(N) * 3; rtol=1e-9)
+            @test isnan(result.stats.chi2)
+            @test isnan(result.stats.chi2_ndf)
+            @test isnan(result.stats.pvalue)
+        end
+    end
+
+    @testset "Combinations without a common scale are rejected" begin
+        prior = ParameterPrior(1, 1.0, 0.1)
+        @test_throws ArgumentError fit_indexed_model(line, t, y; p0=[1.0, 0.0], parameter_priors=prior)
+        @test_throws ArgumentError fit_indexed_model(line, t, y; p0=[1.0, 0.0],
+            parameter_constraints=(indices=[1, 2], mean=[1.0, 0.0], covariance=[0.01 0.0; 0.0 0.01]))
+        @test_throws ArgumentError fit_multi_model([line], [t], [y]; p0=[1.0, 0.0], parameter_priors=prior)
+        @test_throws ArgumentError fit_multi_model([line, line], [t, t], [y, y];
+            p0=[1.0, 0.0], sigma_y=[fill(0.1, n), nothing])
+    end
+end

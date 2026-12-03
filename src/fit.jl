@@ -159,10 +159,13 @@ function _build_fit_result(
     npar = length(_free_indices(problem))
     ndf = nobs - npar
     chi2_ndf = ndf > 0 ? chi2 / ndf : NaN
-    pvalue = ndf > 0 ? ccdf(Chisq(ndf), chi2) : NaN
+    unweighted = _is_unweighted(problem)
+    # Without observation uncertainties chi2 is a residual sum of squares in
+    # y units^2; its chi-square tail probability would depend on the unit of y.
+    pvalue = ndf > 0 && !unweighted ? ccdf(Chisq(ndf), chi2) : NaN
     # Without observation uncertainties the Gaussian scale sigma was profiled
     # out of minus2loglik_min and counts as one additional estimated parameter.
-    npar_lik = npar + (!has_y_uncertainty(problem) && !has_x_uncertainty(problem) ? 1 : 0)
+    npar_lik = npar + (unweighted ? 1 : 0)
     aic = ndf > 0 ? minus2loglik_min + 2.0 * npar_lik : NaN
     bic = ndf > 0 ? minus2loglik_min + log(nobs) * npar_lik : NaN
 
@@ -173,19 +176,6 @@ function _build_fit_result(
         # negate to the stored residual-Jacobian convention.
         _full_jacobian_from_free(problem, -backend_jacobian, length(weighted_residuals))
     end
-    free_idx = _free_indices(problem)
-    cov = if isempty(free_idx)
-        _embed_free_covariance(problem, zeros(Float64, 0, 0))
-    elseif _resolve_cost(problem, options.cost) == :gaussian_likelihood
-        _covariance_from_cost_hessian(cache, params, options.cost)
-    else
-        scale = _should_scale_covariance(problem, options.scale_covariance)
-        free_cov = _covariance_from_weighted_jacobian(Jw[:, free_idx], chi2, ndf, scale)
-        _embed_free_covariance(problem, free_cov)
-    end
-    stderr = _standard_errors_from_covariance(cov)
-    corr = _correlation_from_covariance(cov)
-
     stats = FitStatistics(
         _resolve_cost(problem, options.cost),
         cost_min,
@@ -197,6 +187,21 @@ function _build_fit_result(
         aic,
         bic,
     )
+    # The chi2/ndf factor applied to the covariance; profiles, contours, and
+    # the stationarity check divide by the same value.
+    scale = _covariance_scale(problem, options, stats)
+
+    free_idx = _free_indices(problem)
+    cov = if isempty(free_idx)
+        _embed_free_covariance(problem, zeros(Float64, 0, 0))
+    elseif stats.cost == :gaussian_likelihood
+        _covariance_from_cost_hessian(cache, params, options.cost)
+    else
+        _embed_free_covariance(problem, _covariance_from_weighted_jacobian(Jw[:, free_idx], scale))
+    end
+    stderr = _standard_errors_from_covariance(cov)
+    corr = _correlation_from_covariance(cov)
+
     hessian = if _resolve_cost(problem, options.cost) == :gaussian_likelihood && !isempty(free_idx)
         _derivative_hessian(problem, q -> _cost_value(cache, _expand_free_parameters(problem, q), options.cost), params[free_idx])
     else
@@ -206,7 +211,6 @@ function _build_fit_result(
 
     # Validate scalar solvers with fresh fit geometry, not only their success flag.
     # The EDM compares against the raw objective, so undo the covariance scaling.
-    scale = _covariance_scale(problem, options, stats)
     stationarity = converged && solver_result !== nothing ?
         _stationarity_finding(problem, options, params, cov ./ scale, cost_min,
             q -> _cost_value(cache, _expand_free_parameters(problem, q), options.cost)) : nothing
@@ -276,10 +280,19 @@ Keyword contracts:
 - `scale_covariance`: `:auto`, `:never`, or `:always`. `:auto` multiplies the
   parameter covariance by `chi2/ndf`, and only when neither y nor x
   observation uncertainty was supplied; `:never` reports the unscaled
-  covariance and `:always` forces the factor. Profile intervals and the
-  stationarity check use the same scale, so they stay consistent with
-  `param_stderr`. `:always` is rejected for `cost=:gaussian_likelihood`, where
-  the covariance comes from the cost Hessian.
+  covariance and `:always` forces the factor. When the factor is required
+  for a fit without observation uncertainties but `chi2/ndf` is undefined
+  (`ndf <= 0` or `chi2 == 0`), the free-parameter covariance and
+  `param_stderr` are `NaN`; a weighted fit under `:always` keeps its unscaled
+  covariance instead. Profile intervals and the stationarity check use the
+  same scale, so they stay consistent with `param_stderr`. For
+  `cost=:gaussian_likelihood` the covariance comes from the cost Hessian:
+  `:always` is rejected, and so is `:never` without observation
+  uncertainties, where the profiled scale `RSS/n` is part of that Hessian.
+
+Without observation uncertainties (no `sigma_y`, `cov_y`, `sigma_x`, `cov_x`,
+`whitening`, or active error component) `stats.chi2` is the residual sum of
+squares in units of `y`^2 and `stats.pvalue` is `NaN`.
 - `initial_guesses`: additional complete parameter vectors in `p0` order.
   Explicit guesses are always tried; the candidate budget grows to cover them.
 - `multistart`: total candidate budget, including `problem.p0` and every
@@ -314,12 +327,18 @@ function fit(
     scale_covariance isa Symbol || throw(ArgumentError(
         "scale_covariance must be :auto, :always, or :never; the Bool spelling was removed in v0.3",
     ))
-    if _resolve_cost(problem, cost) == :gaussian_likelihood &&
-       scale_covariance == :always
-        throw(ArgumentError(
+    if _resolve_cost(problem, cost) == :gaussian_likelihood
+        scale_covariance == :always && throw(ArgumentError(
             "scale_covariance=:always is not available for cost=:gaussian_likelihood: " *
             "the parameter covariance comes from the cost Hessian there, not from " *
             "chi2/ndf scaling of a weighted Jacobian",
+        ))
+        scale_covariance == :never && _is_unweighted(problem) && throw(ArgumentError(
+            "scale_covariance=:never is not available for cost=:gaussian_likelihood " *
+            "without observation uncertainties: the profiled likelihood estimates " *
+            "sigma^2 = RSS/n, so its Hessian always carries that residual scale and " *
+            "no unscaled covariance exists. Use scale_covariance=:auto, or supply " *
+            "sigma_y, cov_y, or x uncertainties",
         ))
     end
     options = FitOptions(

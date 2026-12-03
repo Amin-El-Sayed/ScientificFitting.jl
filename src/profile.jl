@@ -154,6 +154,7 @@ function _refit_with_fixed(result::LikelihoodFitResult, fixed::Vector{FixedParam
         parameter_constraints=problem.parameter_constraints,
         fixed_parameters=_merge_fixed_parameters(problem.fixed_parameters, fixed),
         nobs=problem.nobs,
+        n_profiled_parameters=problem.n_profiled_parameters,
         cost_name=problem.cost_name,
         parameter_names=problem.parameter_names,
         derivatives=problem.derivatives,

@@ -368,4 +368,41 @@ using Test
         @test isfinite(result.stats.chi2)
         @test result.diagnostics.covariance_condition < 1e25
     end
+
+    @testset "Unweighted problems reject scale-mixing options" begin
+        # The data term is a residual sum of squares in y units^2; a
+        # dimensionless prior term next to it makes the estimate unit dependent.
+        @test_throws ArgumentError FitProblem(model, x, y; p0=[1.0, 0.0],
+            parameter_priors=(index=1, mean=2.0, sigma=0.2))
+        @test_throws ArgumentError FitProblem(model, x, y; p0=[1.0, 0.0],
+            parameter_constraints=(indices=[1, 2], mean=[2.0, 1.0], covariance=[0.25 0.0; 0.0 0.09]))
+        # An inactive error component supplies no observation scale.
+        @test_throws ArgumentError FitProblem(model, x, y; p0=[1.0, 0.0],
+            error_components=[(name=:off, target=:y, mode=:absolute, values=0.1, active=false)],
+            parameter_priors=(index=1, mean=2.0, sigma=0.2))
+        # The profiled likelihood fixes the covariance scale at RSS/n.
+        @test_throws ArgumentError fit_model(model, x, y; p0=[1.0, 0.0],
+            cost=:gaussian_likelihood, scale_covariance=:never)
+    end
+
+    @testset "Undefined residual scale gives NaN errors only without uncertainties" begin
+        # y is exactly 2x + 1 and p0 is the exact solution: chi2 = 0, ndf = 6,
+        # so chi2/ndf = 0 carries no residual scale.
+        exact = fit_model(model, x, y; p0=[2.0, 1.0])
+        @test exact.stats.chi2 == 0.0
+        @test exact.stats.ndf == length(x) - 2
+        @test all(isnan, exact.param_stderr)
+        @test all(isnan, exact.param_covariance)
+        # ndf = 0: two points, two parameters.
+        @test all(isnan, fit_model(model, x[1:2], y[1:2]; p0=[1.0, 0.0]).param_stderr)
+
+        # With sigma_y an absolute covariance exists; :always keeps it
+        # unscaled. Reference: inv(X' W X), W = I / sigma^2.
+        sigma = 0.5
+        weighted = fit_model(model, x, y; p0=[2.0, 1.0], sigma_y=fill(sigma, length(x)),
+            scale_covariance=:always)
+        X = hcat(x, ones(length(x)))
+        @test weighted.stats.chi2 == 0.0
+        @test isapprox(weighted.param_covariance, inv(X' * X ./ sigma^2); rtol=1e-10)
+    end
 end

@@ -125,6 +125,20 @@ makes model comparison invariant under a change of y units. The parameter
 covariance is scaled by ``\chi^2/\mathrm{ndf}`` in the same situation (see
 [Covariance Scaling](@ref)).
 
+The same convention covers [`fit_indexed_model`](@ref) and
+[`fit_multi_model`](@ref) without uncertainties: they minimize this profiled
+``-2\log L`` with one shared ``\hat\sigma``; `fit_multi_model` then assumes
+all datasets share one unit and one noise scale, which is also what the
+unweighted summed-squares estimator implies. No absolute goodness-of-fit test
+exists on this scale, so `pvalue` is `NaN` for every fit without observation
+uncertainties ([Goodness Of Fit](@ref)). Parameter priors and parameter
+constraints are rejected without observation uncertainties: their
+dimensionless quadratic terms and a residual sum in y units² share no scale,
+so the estimate itself would depend on the unit of `y`. For the same reason
+`scale_covariance=:never` is rejected for an unweighted fit with
+`cost=:gaussian_likelihood` — the profiled curvature fixes the covariance
+scale at ``\mathrm{RSS}/n`` and cannot report an unscaled covariance.
+
 ## Correlated Measurements And Whitening
 
 Let ``V=\operatorname{Cov}(d)``. Generalized least squares uses
@@ -330,7 +344,10 @@ the primary data may pull the estimate away, but they pay that cost, and the
 correlation of ``g`` with every scientific parameter propagates through the
 joint fit. If several calibration quantities share a reference, use one
 correlated constraint rather than scalar terms that count the shared
-information more than once.
+information more than once. Both terms require observation uncertainties:
+they are dimensionless, so adding them to a residual sum in y units² would
+make the estimate depend on the unit of `y`, and the fit rejects the
+combination ([Unknown Residual Scale](@ref)).
 
 For asymmetric scales ``\tau_-,\tau_+``, ScientificFitting uses the continuous,
 normalized split-normal cost
@@ -408,6 +425,14 @@ uncertainties, missing correlation, outliers, or optimizer failure; a very
 large one from overestimated uncertainties, dependent data counted as
 independent, or pre-smoothed data. Inspect pulls alongside the scalar test.
 
+The test requires the absolute scale of stated uncertainties. Without
+observation uncertainties ``\chi^2_{\min}`` is a residual sum of squares in y
+units², and its upper-tail probability depends on the unit of `y`; `pvalue`
+is therefore `NaN` for unweighted fits. Pull-magnitude diagnostics are
+disabled there for the same reason; the sign- and order-based
+residual-structure checks (runs test, lag-1 autocorrelation) are
+scale-invariant and remain active.
+
 ## Local Parameter Covariance
 
 For one parameter and a smooth cost ``C=-2\log L``, expanding around the
@@ -478,7 +503,13 @@ automatic. When the residual scale is unknown and estimated from the same
 data, the classical least-squares estimate includes that factor. The policy is
 explicit: `scale_covariance=:auto | :never | :always`, where `:auto` scales
 exactly when no observation uncertainty was supplied. `:always` is rejected
-for `cost=:gaussian_likelihood`, whose covariance comes from the cost Hessian.
+for `cost=:gaussian_likelihood`, whose covariance comes from the cost Hessian;
+for an unweighted fit that Hessian carries the profiled ``\mathrm{RSS}/n``,
+so `:never` is rejected there as well. When an unweighted `:chi2` fit
+requests scaling but ``\chi^2/\mathrm{ndf}`` is undefined (``\mathrm{ndf}\le
+0`` or ``\chi^2=0``), the covariance and `param_stderr` are `NaN`: no
+residual scale exists, and a silent ``\sigma=1`` would depend on the unit of
+`y`.
 
 **One scale for everything derived.** When scaling was applied, profiles and
 contours divide their reported ``\Delta C`` by the same ``\chi^2/\mathrm{ndf}``

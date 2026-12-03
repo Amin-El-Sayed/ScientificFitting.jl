@@ -29,7 +29,9 @@ grid.
 
 With no supplied observation uncertainty, `fit_model` performs unweighted
 least squares; the `scale_covariance` policy is specified in
-[Covariance Scaling](statistics.md#Covariance-Scaling).
+[Covariance Scaling](statistics.md#Covariance-Scaling). `pvalue` is then
+`NaN`, and `parameter_priors`/`parameter_constraints` are rejected
+([Unknown Residual Scale](statistics.md#Unknown-Residual-Scale)).
 
 ### Error Components
 
@@ -75,10 +77,15 @@ costs on the ``-2\log L`` scale. Poisson and histogram fits fill `chi2`,
 [ordinary and extended unbinned fits](statistics.md#Unbinned-And-Extended-Likelihoods),
 and any fit with an exactly zero Poisson expectation, leave those fields `NaN`.
 
-`fit_indexed_model` and `fit_multi_model` minimize chi-square but omit
-additive Gaussian normalization constants, so their
+With uncertainties, `fit_indexed_model` and `fit_multi_model` minimize
+chi-square but omit additive Gaussian normalization constants, so their
 [AIC/BIC](statistics.md#Model-Comparison-With-AIC-And-BIC) compare only
-models fit to the same observations with the same uncertainty model.
+models fit to the same observations with the same uncertainty model. Without
+uncertainties they profile one shared Gaussian scale ``\hat\sigma^2 =
+\mathrm{RSS}/n`` and minimize the profiled ``-2\log L``: AIC/BIC then count
+``\hat\sigma`` as one additional estimated parameter and do not depend on the
+unit of `y`, while `chi2`, `chi2_ndf`, and `pvalue` are `NaN` because no
+absolute scale exists to test against.
 
 | Entry point | Additional contract |
 |---|---|
