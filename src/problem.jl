@@ -69,7 +69,7 @@ function _check_start(problem::FitProblem, q)
         error isa Union{DimensionMismatch, ArgumentError} && rethrow()
         call = custom ? "It is called as cost(p)." :
             "It is called as f(p, x) with all x at once; use broadcasting, for example @. p.a * x + p.b."
-        throw(ArgumentError("the model failed at the starting values: $(sprint(showerror, error))\n$call"))
+        throw(ArgumentError("the model failed at the starting values: $(first(split(sprint(showerror, error), '\n')))\n$call"))
     end
     isfinite(cost) || throw(DomainError(_expand(problem.parameters, q),
         "the model gives no usable values at the starting values; they must be finite, expected counts must not be negative, and densities must be positive"))

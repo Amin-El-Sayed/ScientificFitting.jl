@@ -13,5 +13,6 @@ const MODES = (AutoForwardDiff(), AutoFiniteDiff())
     include("likelihood.jl")
     include("numerics.jl")
     include("inference.jl")
+    include("report.jl")
     include("curvefit.jl")
 end

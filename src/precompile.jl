@@ -6,6 +6,10 @@
     density(p, x) = @. exp(-((x - p.a) / p.b)^2 / 2) / (p.b * sqrt(2π))
     @compile_workload begin
         for autodiff in (AutoForwardDiff(), AutoFiniteDiff())
+            result = fit(line, (a=1.0, b=0.5), XYData(x, y; sigma_y=0.2); autodiff)
+            sprint(fit_report, result)
+            profile(result, :a, :b; points=8)
+            predict(result, x; interval=:confidence)
             fit(line, (a=1.0, b=0.5), XYData(x, y; sigma_y=0.2); autodiff, bounds=(b=(-5, 5),), priors=Prior(:b, 0, 1))
             fit(curve, [1.0, 0.5, 0.0], XYData(x, y); autodiff)
             fit(line, (a=1.0, b=2.0), HistogramData(0:8, round.(y)); autodiff)

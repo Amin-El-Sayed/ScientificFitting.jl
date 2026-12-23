@@ -272,7 +272,9 @@ fit(models::AbstractVector, p0, data::AbstractVector{<:FitData}; kwargs...) = _f
 fit(cost::CustomCost, p0; kwargs...) = _fit((cost, p0); kwargs...)
 _fit(arguments; maxiters::Integer=500, kwargs...) = solve(FitProblem(arguments...; kwargs...); maxiters)
 
-function _explain_fit(io, error, _, _)
+function _explain_call(io, error, _, _)
+    XYData in (error.f, get(error.args, 2, nothing)) && print(io,
+        "\nThe uncertainties are called sigma_y and sigma_x, for example XYData(x, y; sigma_y=0.2).")
     error.f === fit || return
     print(io, "\nUse fit(model, p0, XYData(x, y; sigma_y=...)) with p0 = (a=1.0,) (note the comma) or a vector. ",
         "Several data sets need one model each: fit([f, g], p0, [data1, data2]).")

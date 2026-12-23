@@ -18,9 +18,10 @@ using ForwardDiff: ForwardDiff
 using LinearAlgebra
 using LogExpFunctions: log1pmx, xlogy
 using NonlinearSolveFirstOrder: LevenbergMarquardt, TrustRegion
+using Printf: Printf
 using PrecompileTools: @compile_workload, @setup_workload
 using QuadGK: gauss
-using Random: AbstractRNG, default_rng
+using Random: AbstractRNG, Xoshiro, default_rng
 using SciMLBase: SciMLBase, NonlinearFunction, ReturnCode
 using SparseArrays
 using SpecialFunctions: loggamma
@@ -40,14 +41,16 @@ include("result.jl")
 include("profile.jl")
 include("intervals.jl")
 include("bootstrap.jl")
+include("diagnose.jl")
+include("show.jl")
 include("precompile.jl")
 
-__init__() = Base.Experimental.register_error_hint(_explain_fit, MethodError)
+__init__() = Base.Experimental.register_error_hint(_explain_call, MethodError)
 
 export AutoFiniteDiff, AutoForwardDiff, ReturnCode
 export CountData, CustomCost, EventData, FitProblem, FitResult, HistogramData, Prior,
     WhiteningOperator, XYData
-export aic, aicc, bic, coef, confint, dof, dof_residual, exponential_whitening, fit, fitted,
+export aic, aicc, bic, coef, confint, diagnose, dof, dof_residual, exponential_whitening, fit, fit_report, fitted,
     loglikelihood, nobs, objective, parametric_bootstrap, predict, profile, residuals, solve, stderror, vcov
 
 end
