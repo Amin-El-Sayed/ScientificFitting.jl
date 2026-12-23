@@ -15,4 +15,5 @@ const MODES = (AutoForwardDiff(), AutoFiniteDiff())
     include("inference.jl")
     include("report.jl")
     include("curvefit.jl")
+    include("plots.jl")
 end

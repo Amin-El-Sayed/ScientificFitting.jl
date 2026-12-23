@@ -55,7 +55,7 @@ function _pseudoinverse(M::Matrix{Float64}, flat)
     E = eigen(Symmetric(s .* M .* s'))
     good = E.values .> flat * maximum(abs, E.values; init=1.0)
     V = s .* E.vectors[:, good]
-    return V * Diagonal(inv.(E.values[good])) * V', vec(any(abs.(E.vectors[:, .!good]) .> 1e-6; dims=2)),
+    return Matrix(Symmetric(V * Diagonal(inv.(E.values[good])) * V')), vec(any(abs.(E.vectors[:, .!good]) .> 1e-6; dims=2)),
         minimum(E.values[good]; init=1.0)
 end
 
@@ -275,6 +275,8 @@ _fit(arguments; maxiters::Integer=500, kwargs...) = solve(FitProblem(arguments..
 function _explain_call(io, error, _, _)
     XYData in (error.f, get(error.args, 2, nothing)) && print(io,
         "\nThe uncertainties are called sigma_y and sigma_x, for example XYData(x, y; sigma_y=0.2).")
+    error.f in (plot_fit, plot_fit!, plot_profile, plot_theme) && isempty(methods(error.f)) &&
+        print(io, "\nPlots need a Makie backend. Run `using CairoMakie` first.")
     error.f === fit || return
     print(io, "\nUse fit(model, p0, XYData(x, y; sigma_y=...)) with p0 = (a=1.0,) (note the comma) or a vector. ",
         "Several data sets need one model each: fit([f, g], p0, [data1, data2]).")

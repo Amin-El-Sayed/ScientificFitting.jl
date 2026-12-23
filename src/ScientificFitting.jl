@@ -43,14 +43,16 @@ include("intervals.jl")
 include("bootstrap.jl")
 include("diagnose.jl")
 include("show.jl")
+include("plots.jl")
 include("precompile.jl")
 
 __init__() = Base.Experimental.register_error_hint(_explain_call, MethodError)
 
-export AutoFiniteDiff, AutoForwardDiff, ReturnCode
+export AutoFiniteDiff, AutoForwardDiff, OKABE_ITO, ReturnCode
 export CountData, CustomCost, EventData, FitProblem, FitResult, HistogramData, Prior,
     WhiteningOperator, XYData
 export aic, aicc, bic, coef, confint, diagnose, dof, dof_residual, exponential_whitening, fit, fit_report, fitted,
-    loglikelihood, nobs, objective, parametric_bootstrap, predict, profile, residuals, solve, stderror, vcov
+    loglikelihood, nobs, objective, parametric_bootstrap, plot_fit, plot_fit!,
+    plot_profile, plot_theme, predict, profile, residuals, solve, stderror, vcov
 
 end
