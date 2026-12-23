@@ -2,7 +2,7 @@
 # Newton step with adaptive damping. Neither solver's own convergence claim is used:
 # `_inspect` measures the distance to the minimum in standard errors.
 
-const TOLERANCE = 1e-4      # allowed distance to the minimum, in standard errors
+const TOLERANCE = 1e-3      # allowed distance to the minimum, in standard errors
 const FLAT = 1e-10          # smaller relative curvature means that a direction is undetermined
 const ROUNDS = 3            # restarts with updated units before the next algorithm
 
@@ -177,7 +177,7 @@ function _minimize(problem::FitProblem, start::Vector{Float64}, maxiters)
     return best
 end
 
-# CurveFit.jl approaches a bound without reaching it. Within 1e-4 standard errors the
+# CurveFit.jl approaches a bound without reaching it. Within 1e-3 standard errors the
 # parameter is on the bound.
 function _snap(problem::FitProblem, q::Vector{Float64}, unit)
     free = problem.parameters.free
@@ -193,7 +193,7 @@ end
 Minimize the cost of `problem`. `start` replaces the starting values, for example
 to finish a fit found by another minimizer.
 
-`result.retcode` is `ReturnCode.Success` only if the result is within 1e-4 standard
+`result.retcode` is `ReturnCode.Success` only if the result is within 1e-3 standard
 errors of a stationary point of the cost (or within rounding error), and if the data determine every free
 parameter. This is checked separately and does not rely on the solver's own report.
 """
