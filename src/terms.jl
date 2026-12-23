@@ -101,23 +101,18 @@ _factor(term::ErrorsInXTerm{Vector{Float64}}, slope) = Diagonal(sqrt.(term.varia
 _factor(term::ErrorsInXTerm{Matrix{Float64}}, slope) =
     cholesky(Symmetric(term.variance_y .+ slope .* term.variance_x .* slope')).L
 
-function _residual_jacobian(term::ErrorsInXTerm{Vector{Float64}}, m, J)
+# V changes with the slopes: dr = -inv(L) * (df + dV * inv(V) * (y - f) / 2). The factor 1/2
+# gives the exact gradient of r'r and, unlike the derivative of the Cholesky factor, does
+# not depend on the order of the points.
+function _residual_jacobian(term::ErrorsInXTerm, m, J)
     (_, slope), (Jf, Js) = _split(term, m), _split(term, J)
-    L, r = _factor(term, slope).diag, _residual(term, m)
-    return -Jf ./ L .- r .* slope .* term.variance_x ./ L .^ 2 .* Js
+    L = _factor(term, slope)
+    u = L' \ _residual(term, m)
+    change = Js .* _times(term.variance_x, slope .* u) .+ slope .* _times(term.variance_x, Js .* u)
+    return -(L \ (Jf .+ change ./ 2))
 end
-# From V = L L': dL = L * P(inv(L) dV inv(L)'), where P keeps the lower triangle and half the diagonal.
-function _residual_jacobian(term::ErrorsInXTerm{Matrix{Float64}}, m, J)
-    (_, slope), (Jf, Js) = _split(term, m), _split(term, J)
-    L, r = _factor(term, slope), _residual(term, m)
-    Jr = -(L \ Jf)
-    for j in axes(J, 2)
-        half = Js[:, j] .* term.variance_x .* slope'
-        A = L \ (half .+ half') / L'
-        Jr[:, j] .-= LowerTriangular(A) * r .- diag(A) .* r ./ 2
-    end
-    return Jr
-end
+_times(v::Vector, A) = v .* A
+_times(V::Matrix, A) = V * A
 _constant(term::ErrorsInXTerm) = 2length(term.y) * log(2π) + term.noise.logdet + _logdet(term.variance_x)
 _logdet(v::Vector) = sum(log, v)
 _logdet(V::Matrix) = logdet(cholesky(Symmetric(V)))

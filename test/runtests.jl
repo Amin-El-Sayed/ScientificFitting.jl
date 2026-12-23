@@ -12,5 +12,6 @@ const MODES = (AutoForwardDiff(), AutoFiniteDiff())
     include("errors_in_x.jl")
     include("likelihood.jl")
     include("numerics.jl")
+    include("inference.jl")
     include("curvefit.jl")
 end

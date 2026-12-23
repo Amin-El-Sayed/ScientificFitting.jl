@@ -15,6 +15,7 @@ struct Minimum
     distance::Float64             # to the minimum of the quadratic picture, in standard errors
     undetermined::Vector{Bool}    # parameters the data do not fix
     inverse::Matrix{Float64}      # inverse curvature; zero rows for active parameters
+    unit::Vector{Float64}         # standard error of each parameter with the others held
     success::Bool
 end
 
@@ -24,7 +25,7 @@ function _inspect(problem::FitProblem, q::Vector{Float64}, unit::Vector{Float64}
     g, H = _curvatures(problem, q, steps)
     cost = _objective(problem, q)
     if !(all(isfinite, g) && all(isfinite, H))
-        return Minimum(q, cost, falses(k), Inf, trues(k), fill(NaN, k, k), false)
+        return Minimum(q, cost, falses(k), Inf, trues(k), fill(NaN, k, k), unit, false)
     end
     active = _active(q, g, steps)
     F = findall(!, active)
@@ -40,7 +41,7 @@ function _inspect(problem::FitProblem, q::Vector{Float64}, unit::Vector{Float64}
     distance = sqrt(max(dot(g, inverse, g), 0.0) / 2scale)
     # Rounding limits how well the minimum can be located.
     success = !any(undetermined) && distance <= max(TOLERANCE, noise / sqrt(weakest))
-    return Minimum(q, cost, active, distance, undetermined, inverse, success)
+    return Minimum(q, cost, active, distance, undetermined, inverse, unit, success)
 end
 
 _active(q, g, steps) = @. (q <= steps.lower && g > 0) || (q >= steps.upper && g < 0)
@@ -190,18 +191,24 @@ function _newton(problem::FitProblem, q::Vector{Float64}, unit, _, maxiters)
     return q
 end
 
+# A least-squares solver only approaches a bound. Points next to one are put on it.
+function _snap(problem::FitProblem, q, unit)
+    (; lower, upper) = problem.parameters
+    near = @. ifelse(abs(q - lower) < 1e-6unit, lower, ifelse(abs(q - upper) < 1e-6unit, upper, q))
+    return near != q && _objective(problem, near) <= _objective(problem, q) ? near : q
+end
+
 # TrustRegion needs the fewest model calls; LevenbergMarquardt takes over where it stalls.
 # Both are named because compiling the candidates of the default takes minutes.
 const LEAST_SQUARES = ((_least_squares, TrustRegion()), (_least_squares, LevenbergMarquardt()))
 
-function _minimize(problem::FitProblem, start::Vector{Float64}, maxiters)
-    start_unit = _start_units(problem, start)
+function _minimize(problem::FitProblem, start::Vector{Float64}, maxiters, start_unit=_start_units(problem, start))
     best, best_unit = _inspect(problem, start, start_unit), start_unit
     sum_of_squares = all(term -> term isa ResidualTerm, problem.terms)
     for (step, algorithm) in (sum_of_squares ? (LEAST_SQUARES..., (_newton, nothing)) : ((_newton, nothing),))
         q, unit = step === _newton ? (best.q, best_unit) : (start, start_unit)
         for _ in 1:ROUNDS
-            q = step(problem, q, unit, algorithm, maxiters)
+            q = _snap(problem, step(problem, q, unit, algorithm, maxiters), unit)
             all(isfinite, q) && isfinite(_objective(problem, q)) || break
             updated = _units(problem, q, unit)
             unit = ifelse.(isnan.(updated), unit, updated)

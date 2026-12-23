@@ -13,18 +13,20 @@ module ScientificFitting
 using ADTypes: AbstractADType, AutoFiniteDiff, AutoForwardDiff
 import CommonSolve: solve
 using CurveFit: NonlinearCurveFitProblem
-using Distributions: Chisq, ccdf
+using Distributions: Chisq, FDist, Poisson, ccdf
 using ForwardDiff: ForwardDiff
 using LinearAlgebra
 using LogExpFunctions: log1pmx, xlogy
 using NonlinearSolveFirstOrder: LevenbergMarquardt, TrustRegion
 using PrecompileTools: @compile_workload, @setup_workload
 using QuadGK: gauss
+using Random: AbstractRNG, default_rng
 using SciMLBase: SciMLBase, NonlinearFunction, ReturnCode
 using SparseArrays
 using SpecialFunctions: loggamma
-import StatsAPI: aicc, bic, coef, dof, dof_residual, fit, fitted, loglikelihood, nobs,
-    residuals, vcov
+using Statistics: quantile
+import StatsAPI: aicc, bic, coef, confint, dof, dof_residual, fit, fitted, loglikelihood, nobs,
+    predict, residuals, vcov
 using StatsAPI: StatisticalModel, aic, stderror
 
 include("noise.jl")
@@ -35,6 +37,9 @@ include("terms.jl")
 include("problem.jl")
 include("solve.jl")
 include("result.jl")
+include("profile.jl")
+include("intervals.jl")
+include("bootstrap.jl")
 include("precompile.jl")
 
 __init__() = Base.Experimental.register_error_hint(_explain_fit, MethodError)
@@ -42,7 +47,7 @@ __init__() = Base.Experimental.register_error_hint(_explain_fit, MethodError)
 export AutoFiniteDiff, AutoForwardDiff, ReturnCode
 export CountData, CustomCost, EventData, FitProblem, FitResult, HistogramData, Prior,
     WhiteningOperator, XYData
-export aic, aicc, bic, coef, dof, dof_residual, exponential_whitening, fit, fitted,
-    loglikelihood, nobs, objective, residuals, solve, stderror, vcov
+export aic, aicc, bic, coef, confint, dof, dof_residual, exponential_whitening, fit, fitted,
+    loglikelihood, nobs, objective, parametric_bootstrap, predict, profile, residuals, solve, stderror, vcov
 
 end

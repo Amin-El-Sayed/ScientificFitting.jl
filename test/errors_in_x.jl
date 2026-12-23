@@ -47,6 +47,19 @@
         @test (profile(b + h) + profile(b - h)) / 2 - profile(b) ≈ 1 rtol = 0.05
     end
 
+    @testset "the order of the points does not matter" begin
+        x = collect(1.0:8)
+        y = [2.9, 4.2, 7.9, 12.1, 16.8, 26.2, 35.1, 50.2]
+        Vx = [0.04 * exp(-abs(i - j) / 2) for i in x, j in x]
+        growth(p, x) = @. p.a * exp(p.b * x)
+        order = [3, 7, 1, 8, 2, 6, 4, 5]
+        first_fit = fit(growth, (a=2.0, b=0.4), XYData(x, y; sigma_y=0.5, cov_x=Vx); autodiff)
+        second_fit = fit(growth, (a=2.0, b=0.4), XYData(x[order], y[order]; sigma_y=0.5, cov_x=Vx[order, order]); autodiff)
+        @test converged(first_fit) && converged(second_fit)
+        @test coef(first_fit) ≈ coef(second_fit) rtol = 1e-5
+        @test vcov(first_fit) ≈ vcov(second_fit) rtol = 1e-4
+    end
+
     @testset "common scale of all errors unknown" begin
         x = collect(0.0:10.0)
         y = straight([1.0, 0.5], x) .+ 0.1 .* sin.(13 .* x)

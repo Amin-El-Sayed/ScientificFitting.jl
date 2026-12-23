@@ -95,11 +95,13 @@ Base.getindex(result::FitResult, key::ParameterKey) = result.values[_index(resul
 
 function (result::FitResult)(x; dataset::Integer=1)
     1 <= dataset <= length(result.problem.data) || throw(ArgumentError("there is no data set number $dataset"))
-    term = result.problem.terms[dataset]
-    term isa CustomTerm && throw(ArgumentError("a CustomCost has no curve to evaluate"))
-    model = term isa PoissonTerm ? term.mean.model : term.model
+    model = _model(result.problem.terms[dataset])
     return x isa AbstractVector ? _evaluate(model, result.values, collect(x)) : only(_evaluate(model, result.values, [x]))
 end
+
+_model(term::Term) = term.model
+_model(term::PoissonTerm) = term.mean.model
+_model(term::CustomTerm) = throw(ArgumentError("a CustomCost has no curve to evaluate"))
 
 SciMLBase.successful_retcode(result::FitResult) = SciMLBase.successful_retcode(result.retcode)
 
