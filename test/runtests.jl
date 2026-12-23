@@ -9,6 +9,7 @@ const MODES = (AutoForwardDiff(), AutoFiniteDiff())
 @testset "ScientificFitting" begin
     include("interface.jl")
     include("least_squares.jl")
+    include("errors_in_x.jl")
     include("likelihood.jl")
     include("numerics.jl")
     include("curvefit.jl")

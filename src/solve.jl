@@ -191,7 +191,8 @@ end
     solve(problem::FitProblem; start=nothing, maxiters=500) -> FitResult
 
 Minimize the cost of `problem`. `start` replaces the starting values, for example
-to finish a fit found by another minimizer.
+to finish a fit found by another minimizer. Without it, a fit with errors in `x` or
+relative errors is preceded by one with constant errors in `y` only.
 
 `result.retcode` is `ReturnCode.Success` only if the result is within 1e-3 standard
 errors of a stationary point of the cost (or within rounding error), and if the data determine every free
@@ -203,6 +204,11 @@ function solve(problem::FitProblem; start=nothing, maxiters::Integer=500)
     length(p) == length(parameters.start) ||
         throw(DimensionMismatch("start has $(length(p)) values for $(length(parameters.start)) parameters"))
     q = clamp.(p[parameters.free], parameters.lower[parameters.free], parameters.upper[parameters.free])
+    if start === nothing && any(term -> term isa Union{ErrorsInXTerm, RelativeNoiseTerm}, problem.terms)
+        simplified = FitProblem(parameters, problem.data, map(_simplified, problem.terms), problem.scale_known, problem.autodiff)
+        first = _minimize(simplified, q, maxiters).q
+        isfinite(_objective(problem, first)) && (q = first)
+    end
     return FitResult(problem, _minimize(problem, q, maxiters))
 end
 

@@ -37,7 +37,7 @@ function FitProblem(models::AbstractVector, p0, datasets::AbstractVector;
     parameters = Parameters(p0, bounds, fixed)
     isempty(parameters.free) && throw(ArgumentError("all parameters are fixed; there is nothing to fit"))
     terms = Term[data isa CustomCost ? CustomTerm(data.cost, parameters.shape, data.nobs) :
-                 _term(Model(model, parameters.shape), data) for (model, data) in zip(models, datasets)]
+                 _term(Model(model, parameters.shape), data, autodiff) for (model, data) in zip(models, datasets)]
     for prior in (priors isa Prior ? (priors,) : priors)
         push!(terms, PriorTerm(parameters.names, prior))
     end
@@ -49,7 +49,7 @@ end
 # A scale taken from the scatter is a single number in the unit of y. It cannot be
 # weighed against anything that has an absolute scale of its own.
 function _scale_known(terms)
-    unknown = [term isa GaussianTerm && !term.noise.absolute for term in terms]
+    unknown = [term isa Union{GaussianTerm, ErrorsInXTerm} && !term.noise.absolute for term in terms]
     any(unknown) || return true
     all(unknown) || throw(ArgumentError(
         "without absolute uncertainties of y the fit cannot be combined with priors, counts, or data sets that have them, because the result would depend on the unit of y; give sigma_y"))
@@ -69,9 +69,6 @@ function _check_start(problem::FitProblem)
         "the cost is not finite at the starting values p0; choose p0 so that the model is finite, expected counts are not negative, and densities are positive at the data"))
     return nothing
 end
-
-_residuals(problem) = Iterators.filter(term -> term isa ResidualTerm, problem.terms)
-_costs(problem) = Iterators.filter(term -> term isa CostTerm, problem.terms)
 
 """Cost Q at the free parameters; `Inf` where the model gives no usable value."""
 function _objective(problem::FitProblem, q::AbstractVector{T}) where {T}

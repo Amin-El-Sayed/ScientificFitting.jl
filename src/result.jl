@@ -34,8 +34,8 @@ function FitResult(problem::FitProblem, minimum::Minimum)
     n = sum(_nobs, problem.terms)
     k = length(minimum.q) - count(minimum.active)
     ndf = n - k
-    testable = all(term -> term isa ResidualTerm, problem.terms)
-    chi2 = testable ? minimum.cost : NaN
+    testable = !any(term -> term isa Union{EventTerm, CustomTerm}, problem.terms)
+    chi2 = testable ? sum(term -> sum(abs2, _pull(term, values)), problem.terms) : NaN
     scale = problem.scale_known ? 1.0 : ndf > 0 ? minimum.cost / ndf : NaN
     pvalue = testable && problem.scale_known && ndf > 0 && _enough_counts(problem, values) ?
         ccdf(Chisq(ndf), chi2) : NaN
@@ -83,8 +83,8 @@ Base.getindex(result::FitResult, key::ParameterKey) = result.values[_index(resul
 function (result::FitResult)(x; dataset::Integer=1)
     1 <= dataset <= length(result.problem.data) || throw(ArgumentError("there is no data set number $dataset"))
     term = result.problem.terms[dataset]
-    model = term isa Union{GaussianTerm, EventTerm} ? term.model : term isa PoissonTerm ? term.mean.model :
-        throw(ArgumentError("a CustomCost has no curve to evaluate"))
+    term isa CustomTerm && throw(ArgumentError("a CustomCost has no curve to evaluate"))
+    model = term isa PoissonTerm ? term.mean.model : term.model
     return x isa AbstractVector ? model(result.values, collect(x)) : only(model(result.values, [x]))
 end
 
@@ -100,24 +100,25 @@ stderror(result::FitResult) = [sqrt(max(v, 0.0)) for v in diag(result.covariance
 Expected value of every observation: the curve at the measured `x`, or the expected
 count per bin. Several data sets follow one another.
 """
-fitted(result::FitResult) = reduce(vcat, [_mean(term, result.values) for term in _observations(result)])
+fitted(result::FitResult) = reduce(vcat, [_expected(term, result.values) for term in _observations(result)])
 
 """
     residuals(result; weighted=true) -> Vector
 
 Data minus fit. Weighted residuals are the quantities whose squares add up to `chi2`:
-`(y - f) / sigma_y`, the whitened residuals for a covariance matrix, and signed square
+`(y - f) / sigma_y`, with the errors of `x` included if there are any, the whitened
+residuals for a covariance matrix, and signed square
 roots of the deviance for counts.
 """
 function residuals(result::FitResult; weighted::Bool=true)
     return reduce(vcat, map(_observations(result)) do term
-        mean = _mean(term, result.values)
-        weighted ? _residual(term, mean) : (term isa PoissonTerm ? term.counts : term.y) .- mean
+        weighted && return _pull(term, result.values)
+        return (term isa PoissonTerm ? term.counts : term.y) .- _expected(term, result.values)
     end)
 end
 
 function _observations(result::FitResult)
-    terms = [term for term in result.problem.terms if term isa Union{GaussianTerm, PoissonTerm}]
+    terms = [term for term in result.problem.terms if !(term isa Union{PriorTerm, EventTerm, CustomTerm})]
     isempty(terms) && throw(ArgumentError("fits to single events and custom costs have no residuals"))
     return terms
 end

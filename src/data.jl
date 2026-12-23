@@ -7,14 +7,19 @@ function _coordinates(x, n::Int, name)
 end
 
 """
-    XYData(x, y; sigma_y, cov_y, whitening, absolute_sigma=true)
+    XYData(x, y; sigma_y, sigma_x, cov_y, cov_x, whitening, relative_sigma_y, absolute_sigma=true)
 
-Measured points with Gaussian errors in `y`.
+Measured points with Gaussian errors in `y` and, if given, in `x`.
 
   - `sigma_y`: standard uncertainty of `y`, one number or one per point.
   - `cov_y`: covariance matrix of `y`, dense or sparse. Together with `sigma_y`
     the two are independent contributions and add up.
   - `whitening`: a [`WhiteningOperator`](@ref) instead of a matrix.
+  - `sigma_x`, `cov_x`: standard uncertainty or covariance matrix of the measured `x`.
+    The errors act through the slope of the model, which must be nearly straight over
+    `sigma_x`. They also need an uncertainty of `y`.
+  - `relative_sigma_y`: standard uncertainty as a fraction of the model value, such as
+    `0.03` for a 3 % calibration-type error of each point. Adds to `sigma_y`.
   - `absolute_sigma=false`: only the ratios of the uncertainties are known.
 
 Without uncertainties, or with `absolute_sigma=false`, the common size of the
@@ -25,12 +30,32 @@ struct XYData <: FitData
     x::Vector
     y::Vector{Float64}
     noise::Noise
+    variance_x::Union{Nothing, Vector{Float64}, Matrix{Float64}}
+    relative::Union{Nothing, Vector{Float64}}
 end
 
-function XYData(x, y; sigma_y=nothing, cov_y=nothing, whitening=nothing, absolute_sigma::Bool=true)
+function XYData(x, y; sigma_y=nothing, sigma_x=nothing, cov_y=nothing, cov_x=nothing, whitening=nothing,
+        relative_sigma_y=nothing, absolute_sigma::Bool=true)
     values = _float_vector("y", y)
-    noise = Noise(length(values); sigma=sigma_y, covariance=cov_y, whitening, absolute=absolute_sigma)
-    return XYData(_coordinates(x, length(values), "y"), values, noise)
+    n = length(values)
+    x = _coordinates(x, n, "y")
+    noise = Noise(n; sigma=sigma_y, covariance=cov_y, whitening, absolute=absolute_sigma)
+    variance_x = nothing
+    if sigma_x !== nothing || cov_x !== nothing
+        x isa Vector{Float64} || throw(ArgumentError("sigma_x and cov_x need real numbers as x"))
+        whitening === nothing || throw(ArgumentError("whitening cannot be combined with sigma_x or cov_x; use cov_y"))
+        sigma_y === cov_y === relative_sigma_y && throw(ArgumentError(
+            "uncertainties of x need an uncertainty of y as well; if only x is uncertain, fit x as a function of y"))
+        variance_x = sigma_x === nothing ? zeros(n) : _sigmas("sigma_x", sigma_x, n) .^ 2
+        cov_x === nothing || (variance_x = _covariance("cov_x", cov_x, n) + Diagonal(variance_x))
+    end
+    relative = nothing
+    if relative_sigma_y !== nothing
+        cov_y === cov_x === whitening && absolute_sigma || throw(ArgumentError(
+            "relative_sigma_y can be combined with sigma_y and sigma_x, but not with cov_y, cov_x, whitening, or absolute_sigma=false"))
+        relative = _sigmas("relative_sigma_y", relative_sigma_y, n)
+    end
+    return XYData(x, values, noise, variance_x, relative)
 end
 
 """

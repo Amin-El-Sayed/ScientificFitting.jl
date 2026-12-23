@@ -68,28 +68,34 @@ function Noise(n::Int; sigma, covariance, whitening, absolute::Bool)
         return Noise(whitening, whitening.logdet_covariance, absolute)
     end
     sigma === nothing && covariance === nothing && return Noise(ones(n), 0.0, false)
-    if sigma !== nothing
-        sigma isa Real || length(sigma) == n ||
-            throw(DimensionMismatch("sigma_y has $(length(sigma)) values for $n data points"))
-        sigma = sigma isa Real ? fill(_positive("sigma_y", sigma), n) : _positive("sigma_y", sigma)
-    end
+    sigma === nothing || (sigma = _sigmas("sigma_y", sigma, n))
     covariance === nothing && return Noise(1 ./ sigma, 2sum(log, sigma), absolute)
-    factor = _covariance_factor(covariance, n, sigma)
+    C = _covariance("cov_y", covariance, n)
+    factor = sigma === nothing ? cholesky(Symmetric(C)) : cholesky(Symmetric(C + Diagonal(sigma .^ 2)))
     return Noise(factor, logdet(factor), absolute)
 end
 
-function _covariance_factor(covariance::AbstractMatrix, n::Int, sigma)
-    size(covariance) == (n, n) || throw(DimensionMismatch("cov_y is $(size(covariance)) for $n data points"))
-    C = issparse(covariance) ? SparseMatrixCSC{Float64, Int}(covariance) : Matrix{Float64}(covariance)
-    all(isfinite, C) || throw(DomainError(covariance, "cov_y must contain only finite numbers"))
-    isapprox(C, C'; rtol=1e-10) || throw(ArgumentError("cov_y must be symmetric"))
-    sigma === nothing || (C += Diagonal(sigma .^ 2))
-    factor = cholesky(Symmetric(C); check=false)
-    issuccess(factor) || throw(ArgumentError("cov_y must be positive definite"))
-    return factor
+function _sigmas(name, sigma, n::Int)
+    sigma isa Real && return fill(_positive(name, sigma), n)
+    length(sigma) == n || throw(DimensionMismatch("$name has $(length(sigma)) values for $n data points"))
+    return _positive(name, sigma)
 end
 
-_whiten(noise::Noise, r::AbstractVecOrMat{Float64}) = _whiten(noise.whitener, r)
+function _covariance(name, covariance::AbstractMatrix, n::Int)
+    size(covariance) == (n, n) || throw(DimensionMismatch("$name is $(size(covariance)) for $n data points"))
+    C = issparse(covariance) ? SparseMatrixCSC{Float64, Int}(covariance) : Matrix{Float64}(covariance)
+    all(isfinite, C) || throw(DomainError(covariance, "$name must contain only finite numbers"))
+    isapprox(C, C'; rtol=1e-10) || throw(ArgumentError("$name must be symmetric"))
+    issuccess(cholesky(Symmetric(C); check=false)) || throw(ArgumentError("$name must be positive definite"))
+    return C
+end
+
+"""Variances, or the covariance matrix, that a whitener stands for."""
+_variance(weights::Vector{Float64}) = 1 ./ weights .^ 2
+_variance(factor::Cholesky) = Matrix(factor)
+_variance(factor::SparseArrays.CHOLMOD.Factor) = Matrix(sparse(factor))
+
+_whiten(noise::Noise, r) = _whiten(noise.whitener, r)
 _whiten(weights::Vector{Float64}, r) = weights .* r
 _whiten(factor::Cholesky, r) = factor.L \ r
 # CHOLMOD permutes rows; PtL is the factor in the original order.

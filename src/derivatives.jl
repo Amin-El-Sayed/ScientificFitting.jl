@@ -2,13 +2,19 @@
 # differences. Differences use steps in units of the standard errors (`sigma`), which
 # makes them independent of parameter units and balances truncation against rounding.
 
-# Parameter duals are always outermost. ForwardDiff orders its own tags by a counter
-# that restarts in every session, so precompiled code needs an explicit order when a
-# model uses ForwardDiff itself.
+# Derivatives nest in a fixed order: parameters, then x, then whatever the model
+# differentiates itself. ForwardDiff orders its own tags by a counter that restarts in
+# every session, so precompiled code needs this order explicitly.
 struct ParameterTag end
+struct SlopeTag end
 ForwardDiff.:≺(::Type{ParameterTag}, ::Type{<:ForwardDiff.Tag}) = true
 ForwardDiff.:≺(::Type{<:ForwardDiff.Tag}, ::Type{ParameterTag}) = false
 ForwardDiff.:≺(::Type{ParameterTag}, ::Type{ParameterTag}) = false
+ForwardDiff.:≺(::Type{SlopeTag}, ::Type{<:ForwardDiff.Tag}) = true
+ForwardDiff.:≺(::Type{<:ForwardDiff.Tag}, ::Type{SlopeTag}) = false
+ForwardDiff.:≺(::Type{SlopeTag}, ::Type{SlopeTag}) = false
+ForwardDiff.:≺(::Type{ParameterTag}, ::Type{SlopeTag}) = true
+ForwardDiff.:≺(::Type{SlopeTag}, ::Type{ParameterTag}) = false
 
 function _jacobian(::AutoForwardDiff, f, q, sigma)
     config = ForwardDiff.JacobianConfig(f, q, ForwardDiff.Chunk(q), ParameterTag())
@@ -21,6 +27,16 @@ function _jacobian(::AutoFiniteDiff, f, q, sigma)
         (f(_shift(q, j => h)) .- f(_shift(q, j => -h))) ./ 2h
     end
     return reduce(hcat, columns)
+end
+
+"""Model values and their slopes with respect to `x`. Each value may depend only on its own `x`."""
+function _values_and_slopes(::AutoForwardDiff, f, x, sigma_x)
+    duals = f(ForwardDiff.Dual{SlopeTag}.(x, 1.0))
+    return ForwardDiff.value.(SlopeTag, duals), ForwardDiff.partials.(SlopeTag, duals, 1)
+end
+function _values_and_slopes(::AutoFiniteDiff, f, x, sigma_x)
+    h = sigma_x ./ 100
+    return f(x), (f(x .+ h) .- f(x .- h)) ./ 2h
 end
 
 """Second derivatives of a vector function: element `[i, j, l]` is `d²f[i] / dq[j] dq[l]`."""
