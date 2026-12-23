@@ -7,8 +7,11 @@ Result of [`fit`](@ref) and [`solve`](@ref). `result[:tau]` is a fitted value an
   - `params`: fitted parameters in the form of `p0`.
   - `covariance`: covariance matrix of all parameters. Held parameters and
     parameters resting on a bound have `NaN`, undetermined ones `Inf` on the diagonal.
-  - `chi2`, `ndf`, `pvalue`: goodness of fit; for counts `chi2` is the Poisson
-    deviance. `NaN` where no such test exists.
+  - `chi2`, `ndf`: sum of the squared weighted residuals and degrees of freedom. For
+    counts `chi2` is the Poisson deviance, without absolute uncertainties of `y` it is
+    in units of `y` squared. `NaN` for events and custom costs.
+  - `pvalue`: probability of a larger `chi2` if the model is right. `NaN` if there is
+    no `chi2` or the size of the errors was estimated.
   - `scale`: 1, or `chi2/ndf` if the size of the errors was estimated.
   - `minus2loglikelihood`: complete `-2 log L` at the minimum.
   - `retcode`: `ReturnCode.Success` or `ReturnCode.Failure`; `message` gives the reason.
@@ -28,7 +31,7 @@ struct FitResult
     minimum::Minimum
 end
 
-function FitResult(problem::FitProblem, minimum::Minimum)
+function FitResult(problem::FitProblem, minimum::Minimum, integrals_exact::Bool)
     parameters = problem.parameters
     values = _expand(parameters, minimum.q)
     n = sum(_nobs, problem.terms)
@@ -37,16 +40,21 @@ function FitResult(problem::FitProblem, minimum::Minimum)
     testable = !any(term -> term isa Union{EventTerm, CustomTerm}, problem.terms)
     chi2 = testable ? sum(term -> sum(abs2, _pull(term, values)), problem.terms) : NaN
     scale = problem.scale_known ? 1.0 : ndf > 0 ? minimum.cost / ndf : NaN
-    pvalue = testable && problem.scale_known && ndf > 0 && _enough_counts(problem, values) ?
-        ccdf(Chisq(ndf), chi2) : NaN
+    pvalue = testable && problem.scale_known && ndf > 0 ? _pvalue(problem, values, chi2, k) : NaN
+    success = minimum.success && integrals_exact
+    message = !minimum.success ? _message(problem, minimum) : success ? "converged" :
+        "a peak is too narrow for the integration over the bins or the domain; the result is unreliable"
     return FitResult(problem, parameters.shape(values), values, _covariance(parameters, minimum, scale),
         chi2, ndf, pvalue, scale, _minus2loglikelihood(problem, minimum.cost, n),
-        minimum.success ? ReturnCode.Success : ReturnCode.Failure, _message(parameters, minimum), minimum)
+        success ? ReturnCode.Success : ReturnCode.Failure, message, minimum)
 end
 
-# The deviance follows a chi-square distribution only for large enough expected counts.
-_enough_counts(problem, p) = all(problem.terms) do term
-    !(term isa PoissonTerm) || all(>=(5), _mean(term, p))
+# A scaled chi-square distribution with the right mean and variance. It is exactly
+# chi-square with ndf degrees of freedom if all errors are Gaussian.
+function _pvalue(problem::FitProblem, p, chi2, k)
+    m, v = mapreduce(term -> _moments(term, p), .+, problem.terms)
+    m, v = m - k, v - 2k
+    return m > 0 && v > 0 ? ccdf(Chisq(2m^2 / v), 2m * chi2 / v) : NaN
 end
 
 # One standard error raises Q by the scale, hence the covariance 2 * scale * inverse.
@@ -67,13 +75,18 @@ end
 
 function _minus2loglikelihood(problem::FitProblem, cost, n)
     constant = sum(_constant, problem.terms)
+    !problem.scale_known && n <= length(problem.parameters.free) && return NaN
     return problem.scale_known ? cost + constant : constant + n * (log(cost / n) + 1)
 end
 
-function _message(parameters::Parameters, minimum::Minimum)
-    minimum.success && return "converged"
-    names = parameters.names[parameters.free][minimum.undetermined]
-    isempty(names) || return "the data do not determine $(join(names, ", ")), or the cost is not smooth there"
+function _message(problem::FitProblem, minimum::Minimum)
+    !problem.scale_known && sum(_nobs, problem.terms) <= length(minimum.q) &&
+        return "no more data points than parameters; without sigma_y the uncertainties cannot be estimated"
+    names = problem.parameters.names[problem.parameters.free][minimum.undetermined]
+    isempty(names) || return "the data do not determine $(join(names, ", "))" *
+        (any(term -> term isa EventTerm && term.total === nothing, problem.terms) ?
+         "; without extended=true the density must be normalized" : "") *
+        (any(term -> term isa CustomTerm, problem.terms) ? ", or the cost is not smooth at its minimum" : "")
     isfinite(minimum.distance) || return "the derivatives of the cost are not finite"
     return "no minimum found; the last point is about $(round(minimum.distance; sigdigits=2)) standard errors away from one"
 end
@@ -132,7 +145,9 @@ loglikelihood(result::FitResult) = -result.minus2loglikelihood / 2
 aic(result::FitResult) = result.minus2loglikelihood + 2dof(result)
 """Bayesian information criterion. For counts the sample size is the number of events, not of bins."""
 bic(result::FitResult) = result.minus2loglikelihood + dof(result) * log(sum(_nevents, result.problem.terms))
+"""AIC with the small-sample correction, which applies only if the size of the errors was estimated."""
 function aicc(result::FitResult)
+    result.problem.scale_known && return aic(result)
     k, n = dof(result), nobs(result)
     return n - k - 1 > 0 ? aic(result) + 2k * (k + 1) / (n - k - 1) : NaN
 end

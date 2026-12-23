@@ -25,16 +25,25 @@ struct Model
     shape::Any
 end
 
-_call(f, shape, p, x) = f(shape(p), x)
+# The solver may try parameters outside the domain of a log or sqrt. NaN makes it turn back.
+function _call(f, shape, arguments...)
+    try
+        return f(shape(first(arguments)), Base.tail(arguments)...)
+    catch error
+        error isa DomainError ? NaN : rethrow()
+    end
+end
 
 function (model::Model)(p::AbstractVector{T}, x::Vector{X}) where {T, X}
-    values = _call(model.f, model.shape, p, x)
+    V = X <: Real ? promote_type(T, X) : T
+    # Copies protect data and results from models that change or reuse arrays.
+    values = _call(model.f, model.shape, p, copy(x))
+    values === NaN && return fill(V(NaN), length(x))
     values isa AbstractVector || throw(ArgumentError(
         "the model must return one value per element of x, but returned a $(typeof(values)); use broadcasting, for example @. p.a * x + p.b"))
     length(values) == length(x) ||
-        throw(DimensionMismatch("the model returned $(length(values)) values for $(length(x)) values of x"))
-    V = X <: Real ? promote_type(T, X) : T
-    return convert(Vector{V}, values)::Vector{V}
+        throw(DimensionMismatch("the model returned $(length(values)) values for $(length(x)) values of x; it is called as f(p, x)"))
+    return collect(V, values)::Vector{V}
 end
 
 struct GaussianTerm <: ResidualTerm
@@ -141,22 +150,46 @@ struct CountMean
 end
 (mean::CountMean)(p) = mean.model(p, mean.x)
 
-# Integral of the model over consecutive intervals, by Gauss-Legendre quadrature with
-# all nodes in one model call.
-struct IntervalMean
+# Integrals of the model over bins, by Gauss-Legendre quadrature with all nodes in one
+# model call. A bin may consist of several intervals; `bin[i]` is the bin of interval i.
+struct IntegralMean
     model::Model
+    edges::Vector{Float64}
+    bin::Vector{Int}
     nodes::Vector{Float64}
     weights::Matrix{Float64}      # (node, interval)
 end
-function IntervalMean(model::Model, edges::Vector{Float64}, order::Int)
+function IntegralMean(model::Model, edges::Vector{Float64}, bin::Vector{Int}, order::Int=QUADRATURE_ORDER)
     t, w = gauss(order)
     half = diff(edges) ./ 2
     center = @views (edges[1:(end - 1)] .+ edges[2:end]) ./ 2
-    return IntervalMean(model, vec(center' .+ t .* half'), w .* half')
+    return IntegralMean(model, edges, bin, vec(center' .+ t .* half'), w .* half')
 end
-function (mean::IntervalMean)(p)
+function _interval_integrals(mean::IntegralMean, p)
     density = reshape(mean.model(p, mean.nodes), size(mean.weights))
+    all(>=(0), density) || return fill(eltype(density)(NaN), size(density, 2))
     return vec(sum(mean.weights .* density; dims=1))
+end
+function _per_bin(mean::IntegralMean, integrals)
+    total = zeros(eltype(integrals), last(mean.bin))
+    for (bin, integral) in zip(mean.bin, integrals)
+        total[bin] += integral
+    end
+    return total
+end
+(mean::IntegralMean)(p) = _per_bin(mean, _interval_integrals(mean, p))
+
+"""
+The same integrals with every interval halved whose error matters, that is, exceeds a
+thousandth of the counting error of its bin. Returns `mean` itself if there is none.
+"""
+function _refine(mean::IntegralMean, p)
+    fine = _interval_integrals(IntegralMean(mean.model, mean.edges, mean.bin, 2QUADRATURE_ORDER), p)
+    counting_error = sqrt.(max.(_per_bin(mean, fine), 1))[mean.bin]
+    poor = findall(abs.(fine .- _interval_integrals(mean, p)) .> 1e-3 .* counting_error)
+    isempty(poor) && return mean
+    middle = (mean.edges[poor] .+ mean.edges[poor .+ 1]) ./ 2
+    return IntegralMean(mean.model, sort([mean.edges; middle]), sort([mean.bin; mean.bin[poor]]))
 end
 
 struct PriorTerm <: ResidualTerm
@@ -184,12 +217,12 @@ _constant(term::PriorTerm) = length(term.indices) * log(2π) + (term.factor === 
 _nobs(term::PriorTerm) = length(term.indices)
 _nevents(term::PriorTerm) = length(term.indices)
 
-# -2 log L of single events. A density that is not positive at an event is impossible,
-# so the cost is infinite there and the solver turns back.
+# -2 log L of single events. A density that is not positive at an event, or negative
+# anywhere in the domain, is impossible. The cost is infinite there and the solver turns back.
 struct EventTerm <: CostTerm
     model::Model
     events::Vector
-    total::Union{Nothing, IntervalMean}
+    total::Union{Nothing, IntegralMean}
 end
 function _cost(term::EventTerm, p::AbstractVector{T}) where {T}
     cost = zero(T)
@@ -197,7 +230,9 @@ function _cost(term::EventTerm, p::AbstractVector{T}) where {T}
         density > 0 || return T(Inf)
         cost -= 2log(density)
     end
-    return term.total === nothing ? cost : cost + 2sum(term.total(p))
+    term.total === nothing && return cost
+    total = term.total(p)
+    return only(total) >= 0 ? cost + 2only(total) : T(Inf)
 end
 _constant(term::EventTerm) = 0.0
 _nobs(term::EventTerm) = length(term.events)
@@ -240,28 +275,60 @@ struct CustomTerm <: CostTerm
     shape::Any
     nobs::Int
 end
-_cost(term::CustomTerm, p::AbstractVector{T}) where {T} = convert(T, term.cost(term.shape(p)))::T
+_cost(term::CustomTerm, p::AbstractVector{T}) where {T} = convert(T, _call(term.cost, term.shape, p))::T
 _constant(term::CustomTerm) = 0.0
 _nobs(term::CustomTerm) = term.nobs
 _nevents(term::CustomTerm) = term.nobs
 
-const HISTOGRAM_ORDER = 10
+const QUADRATURE_ORDER = 10
 const DOMAIN_INTERVALS = 64
 
 function _term(model, data::XYData, autodiff)
     if data.relative !== nothing
-        absolute = data.noise.absolute ? _variance(data.noise.whitener) : zeros(length(data.y))
+        absolute = data.noise.scale == :unknown ? zeros(length(data.y)) : _variance(data.noise.whitener)
         return RelativeNoiseTerm(model, data.x, data.y, absolute, data.relative, data.variance_x, autodiff)
     end
     data.variance_x === nothing && return GaussianTerm(model, data.x, data.y, data.noise)
     return ErrorsInXTerm(model, data, autodiff)
 end
 _term(model, data::CountData, _) = PoissonTerm(CountMean(model, data.x), data.counts)
-_term(model, data::HistogramData, _) = PoissonTerm(IntervalMean(model, data.edges, HISTOGRAM_ORDER), data.counts)
+_term(model, data::HistogramData, _) = PoissonTerm(IntegralMean(model, data.edges, collect(eachindex(data.counts))), data.counts)
 function _term(model, data::EventData, _)
     data.domain === nothing && return EventTerm(model, data.events, nothing)
-    edges = collect(range(data.domain...; length=DOMAIN_INTERVALS + 1))
-    return EventTerm(model, data.events, IntervalMean(model, edges, HISTOGRAM_ORDER))
+    # Half of the intervals follow the events, so that they are fine where a peak is.
+    even = range(data.domain...; length=DOMAIN_INTERVALS ÷ 2 + 1)
+    dense = sort(data.events)[round.(Int, range(1, length(data.events); length=DOMAIN_INTERVALS ÷ 2))]
+    edges = sort!(unique([even; dense]))
+    return EventTerm(model, data.events, IntegralMean(model, edges, ones(Int, length(edges) - 1)))
+end
+
+_refine(term::Term, p) = term
+function _refine(term::PoissonTerm, p)
+    term.mean isa IntegralMean || return term
+    mean = _refine(term.mean, p)
+    return mean === term.mean ? term : PoissonTerm(mean, term.counts)
+end
+function _refine(term::EventTerm, p)
+    term.total === nothing && return term
+    total = _refine(term.total, p)
+    return total === term.total ? term : EventTerm(term.model, term.events, total)
+end
+
+# Mean and variance of a term's squared residuals if the fit is right. They are 1 and 2
+# per Gaussian observation. The Poisson deviance differs for small expected counts.
+_moments(term::Term, p) = (_nobs(term), 2_nobs(term))
+_moments(term::PoissonTerm, p) = mapreduce(_deviance_moments, .+, _mean(term, p))
+function _deviance_moments(m)
+    m > 500 && return (1 + 1 / 6m, 2 + 2 / 3m)
+    probability = exp(-m)
+    first, second = probability * 2m, probability * (2m)^2
+    for n in 1:ceil(Int, m + 12sqrt(m) + 30)
+        probability *= m / n
+        deviance = _deviance(n, m)
+        first += probability * deviance
+        second += probability * deviance^2
+    end
+    return (first, second - first^2)
 end
 
 # What a result reports per observation: the expected value and the weighted residual.
@@ -276,5 +343,5 @@ _simplified(term::Term) = term
 _simplified(term::ErrorsInXTerm) = GaussianTerm(term.model, term.x, term.y, term.noise)
 function _simplified(term::RelativeNoiseTerm)
     variance = @. term.variance_y + term.relative^2 * $(sum(abs2, term.y) / length(term.y))
-    return GaussianTerm(term.model, term.x, term.y, Noise(1 ./ sqrt.(variance), sum(log, variance), true))
+    return GaussianTerm(term.model, term.x, term.y, Noise(1 ./ sqrt.(variance), sum(log, variance), :absolute))
 end

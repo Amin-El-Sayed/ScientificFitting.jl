@@ -5,6 +5,7 @@
 const TOLERANCE = 1e-3      # allowed distance to the minimum, in standard errors
 const FLAT = 1e-10          # smaller relative curvature means that a direction is undetermined
 const ROUNDS = 3            # restarts with updated units before the next algorithm
+const REFINEMENTS = 10      # halvings of the grid for integrals over bins
 
 """Local quadratic picture of Q at `q`, in parameters scaled to unit curvature."""
 struct Minimum
@@ -35,8 +36,21 @@ function _inspect(problem::FitProblem, q::Vector{Float64}, sigma::Vector{Float64
     precision = problem.autodiff isa AutoFiniteDiff ? 1e-10 : 1e-13
     rounding = precision * maximum(abs.(q) ./ sigma)
     distance = sqrt(max(rise, 0.0))
+    for j in F
+        undetermined[j] |= !_rises(problem, q, cost, j, sigma[j], lower[j], upper[j])
+    end
     success = !any(undetermined) && distance <= max(TOLERANCE, rounding)
     return Minimum(q, cost, active, distance, undetermined, inverse, success)
+end
+
+# One standard error away the cost must have risen by about 1. It does not at a saddle
+# point, or where a parameter runs to infinity and the curvature vanishes.
+function _rises(problem::FitProblem, q, cost, j, sigma, lower, upper)
+    scale = _scale(problem, cost, 0)
+    return all((-1, 1)) do side
+        lower <= q[j] + side * sigma <= upper || return true
+        return _objective(problem, _shift(q, j => side * sigma)) - cost > 1e-3 * scale
+    end
 end
 
 """Inverse on the directions with positive curvature, and which parameters lie in the others."""
@@ -131,7 +145,9 @@ function _newton(problem::FitProblem, q::Vector{Float64}, unit, _, maxiters)
             H[j, j] > 0 && (unit[j] = sqrt(2 / H[j, j]))
         end
         s = unit[F]
-        E = eigen(Symmetric(s .* H[F, F] .* s'))
+        scaled = s .* H[F, F] .* s'
+        all(isfinite, scaled) || return q
+        E = eigen(Symmetric(scaled))
         c = E.vectors' * (s .* g[F])
         while true
             shift = max(damping, damping - 1.001minimum(E.values))
@@ -200,20 +216,28 @@ parameter. This is checked separately and does not rely on the solver's own repo
 """
 function solve(problem::FitProblem; start=nothing, maxiters::Integer=500)
     parameters = problem.parameters
-    p = start === nothing ? parameters.start : _float_vector("start", values(start))
-    length(p) == length(parameters.start) ||
-        throw(DimensionMismatch("start has $(length(p)) values for $(length(parameters.start)) parameters"))
+    p = start === nothing ? parameters.start : _parameter_values(parameters, start)
     q = clamp.(p[parameters.free], parameters.lower[parameters.free], parameters.upper[parameters.free])
     if start === nothing && any(term -> term isa Union{ErrorsInXTerm, RelativeNoiseTerm}, problem.terms)
-        simplified = FitProblem(parameters, problem.data, map(_simplified, problem.terms), problem.scale_known, problem.autodiff)
-        first = _minimize(simplified, q, maxiters).q
+        first = _minimize(_with_terms(problem, map(_simplified, problem.terms)), q, maxiters).q
         isfinite(_objective(problem, first)) && (q = first)
     end
-    return FitResult(problem, _minimize(problem, q, maxiters))
+    start === nothing || _check_start(problem, q)
+    minimum = _minimize(problem, q, maxiters)
+    for _ in 1:REFINEMENTS
+        terms = map(term -> _refine(term, _expand(parameters, minimum.q)), problem.terms)
+        all(terms .=== problem.terms) && return FitResult(problem, minimum, true)
+        problem = _with_terms(problem, terms)
+        minimum = _minimize(problem, isfinite(_objective(problem, minimum.q)) ? minimum.q : q, maxiters)
+    end
+    return FitResult(problem, minimum, false)
 end
 
+_with_terms(problem::FitProblem, terms) =
+    FitProblem(problem.parameters, problem.data, terms, problem.scale_known, problem.autodiff)
+
 """
-    fit(model, p0, data; start=nothing, maxiters=500, kwargs...) -> FitResult
+    fit(model, p0, data; maxiters=500, kwargs...) -> FitResult
     fit(models, p0, datasets; ...)
     fit(cost::CustomCost, p0; ...)
 
@@ -225,8 +249,13 @@ line(p, x) = @. p.m * x + p.b
 result = fit(line, (m=1.0, b=0.0), XYData(x, y; sigma_y=0.2))
 ```
 """
-fit(model::Function, p0, data::FitData; kwargs...) = _fit((model, p0, data); kwargs...)
-fit(models::AbstractVector, p0, data::AbstractVector; kwargs...) = _fit((models, p0, data); kwargs...)
+fit(model, p0, data::FitData; kwargs...) = _fit((model, p0, data); kwargs...)
+fit(models::AbstractVector, p0, data::AbstractVector{<:FitData}; kwargs...) = _fit((models, p0, data); kwargs...)
 fit(cost::CustomCost, p0; kwargs...) = _fit((cost, p0); kwargs...)
-_fit(arguments; start=nothing, maxiters::Integer=500, kwargs...) =
-    solve(FitProblem(arguments...; kwargs...); start, maxiters)
+_fit(arguments; maxiters::Integer=500, kwargs...) = solve(FitProblem(arguments...; kwargs...); maxiters)
+
+function _explain_fit(io, error, _, _)
+    error.f === fit || return
+    print(io, "\nUse fit(model, p0, XYData(x, y; sigma_y=...)) with p0 = (a=1.0,) (note the comma) or a vector. ",
+        "Several data sets need one model each: fit([f, g], p0, [data1, data2]).")
+end

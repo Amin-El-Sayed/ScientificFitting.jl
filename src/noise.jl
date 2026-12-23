@@ -22,7 +22,11 @@ function _positive(name, sigma::Real)
     isfinite(sigma) && sigma > 0 || throw(DomainError(sigma, "$name must be finite and positive"))
     return Float64(sigma)
 end
-_positive(name, sigma::AbstractVector) = Float64[_positive(name, s) for s in sigma]
+function _positive(name, sigma)
+    values = _float_vector(name, sigma)
+    all(>(0), values) || throw(DomainError(sigma, "$name must be positive"))
+    return values
+end
 
 """
     exponential_whitening(x, sigma, correlation_length) -> WhiteningOperator
@@ -53,26 +57,28 @@ function exponential_whitening(x::AbstractVector{<:Real}, sigma::Real, correlati
 end
 
 # `whitener` maps residuals to unit variance: 1 ./ sigma, a Cholesky factor of the
-# covariance, or a WhiteningOperator. Without `absolute`, only up to a common factor.
+# covariance, or a WhiteningOperator. `scale` is :absolute, :relative if only the ratios
+# of the uncertainties are known, or :unknown if none were given.
 struct Noise
     whitener::Any
     logdet::Float64
-    absolute::Bool
+    scale::Symbol
 end
 
 function Noise(n::Int; sigma, covariance, whitening, absolute::Bool)
+    scale = absolute ? :absolute : :relative
     if whitening !== nothing
         sigma === nothing && covariance === nothing ||
             throw(ArgumentError("whitening already describes the complete noise; do not combine it with sigma_y or cov_y"))
         whitening isa WhiteningOperator || throw(ArgumentError("whitening must be a WhiteningOperator"))
-        return Noise(whitening, whitening.logdet_covariance, absolute)
+        return Noise(whitening, whitening.logdet_covariance, scale)
     end
-    sigma === nothing && covariance === nothing && return Noise(ones(n), 0.0, false)
+    sigma === nothing && covariance === nothing && return Noise(ones(n), 0.0, :unknown)
     sigma === nothing || (sigma = _sigmas("sigma_y", sigma, n))
-    covariance === nothing && return Noise(1 ./ sigma, 2sum(log, sigma), absolute)
+    covariance === nothing && return Noise(1 ./ sigma, 2sum(log, sigma), scale)
     C = _covariance("cov_y", covariance, n)
     factor = sigma === nothing ? cholesky(Symmetric(C)) : cholesky(Symmetric(C + Diagonal(sigma .^ 2)))
-    return Noise(factor, logdet(factor), absolute)
+    return Noise(factor, logdet(factor), scale)
 end
 
 function _sigmas(name, sigma, n::Int)
@@ -81,7 +87,9 @@ function _sigmas(name, sigma, n::Int)
     return _positive(name, sigma)
 end
 
-function _covariance(name, covariance::AbstractMatrix, n::Int)
+function _covariance(name, covariance, n::Int)
+    covariance isa AbstractMatrix ||
+        throw(ArgumentError("$name must be a matrix; for independent errors use sigma_$(last(name))"))
     size(covariance) == (n, n) || throw(DimensionMismatch("$name is $(size(covariance)) for $n data points"))
     C = issparse(covariance) ? SparseMatrixCSC{Float64, Int}(covariance) : Matrix{Float64}(covariance)
     all(isfinite, C) || throw(DomainError(covariance, "$name must contain only finite numbers"))
@@ -95,13 +103,13 @@ _variance(weights::Vector{Float64}) = 1 ./ weights .^ 2
 _variance(factor::Cholesky) = Matrix(factor)
 _variance(factor::SparseArrays.CHOLMOD.Factor) = Matrix(sparse(factor))
 
-_whiten(noise::Noise, r) = _whiten(noise.whitener, r)
+_whiten(noise::Noise, r::AbstractVecOrMat{Float64}) = _whiten(noise.whitener, r)
 _whiten(weights::Vector{Float64}, r) = weights .* r
 _whiten(factor::Cholesky, r) = factor.L \ r
 # CHOLMOD permutes rows; PtL is the factor in the original order.
 _whiten(factor::SparseArrays.CHOLMOD.Factor, r) = Array(factor.PtL \ r)
 function _whiten(operator::WhiteningOperator, r)
-    out = similar(r)
+    out = fill!(similar(r), NaN)      # a whiten! that does not write its output must not go unnoticed
     for j in axes(r, 2)
         operator.whiten!(view(out, :, j), view(r, :, j))
     end

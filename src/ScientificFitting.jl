@@ -36,6 +36,9 @@ include("solve.jl")
 include("result.jl")
 include("precompile.jl")
 
+__init__() = Base.Experimental.register_error_hint(_explain_fit, MethodError)
+
+export AutoFiniteDiff, AutoForwardDiff, ReturnCode
 export CountData, CustomCost, EventData, FitProblem, FitResult, HistogramData, Prior,
     WhiteningOperator, XYData
 export aic, aicc, bic, coef, dof, dof_residual, exponential_whitening, fit, fitted,

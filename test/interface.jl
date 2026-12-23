@@ -34,6 +34,31 @@ const Y = [2.9, 5.1, 7.0, 9.1]
         @test coef(fit((p, x) -> p[1] .* x .+ p[2], [1.0, 2.0], data; bounds=[2 => (1.5, Inf)])) ≈ coef(limited)
     end
 
+    @testset "models may misbehave" begin
+        expected = coef(fit(line, (m=1.0, b=0.0), data))
+        for autodiff in MODES
+            changes_x(p, x) = (x .*= 1; x .+= 1; @. p.m * (x - 1) + p.b)
+            @test coef(fit(changes_x, (m=1.0, b=0.0), data; autodiff)) ≈ expected
+        end
+        buffer = zeros(4)
+        reuses(p, x) = (@. buffer = p.m * x + p.b; buffer)
+        @test_throws ArgumentError fit(reuses, (m=1.0, b=0.0), data)            # Float64 only
+        @test coef(fit(reuses, (m=1.0, b=0.0), data; autodiff=AutoFiniteDiff())) ≈ expected
+        unwritten = WhiteningOperator((out, r) -> r ./ 0.1; logdet_covariance=0.0)
+        @test_throws DomainError fit(line, (m=1.0, b=0.0), XYData(X, Y; whitening=unwritten))
+        # Trial steps outside the domain of the square root do not end the fit.
+        period(p, l) = @. 2π * sqrt(l / p.g)
+        l = [0.2, 0.4, 0.6, 0.8, 1.0]
+        swing = XYData(l, 2π .* sqrt.(l ./ 9.81); sigma_y=0.01)
+        @test all(g -> fit(period, (g=g,), swing)[:g] ≈ 9.81, 1:60)
+    end
+
+    @testset "start by name" begin
+        problem = FitProblem(line, (m=1.0, b=0.0), data)
+        @test coef(solve(problem; start=(b=0.9, m=2.0))) ≈ exact
+        @test objective(problem)(exact) ≈ sum(abs2, (Y .- exact[1] .* X .- exact[2]) ./ 0.1)
+    end
+
     @testset "errors" begin
         p0 = (m=1.0, b=0.0)
         @test_throws DimensionMismatch XYData(X, Y[1:3])
@@ -48,6 +73,14 @@ const Y = [2.9, 5.1, 7.0, 9.1]
         @test_throws DomainError fit(line, p0, data; bounds=(b=(1, 2),))
         @test_throws ArgumentError fit(line, p0, data; fixed=(:m, :b))
         @test_throws ArgumentError fit(line, p0, XYData(X, Y); priors=Prior(:m, 2, 0.1))
+        @test_throws ArgumentError fit(line, p0, data; fixed=(b=1,))
+        @test_throws ArgumentError fit(line, p0, data; bounds=(b=0,))
+        @test_throws ArgumentError fit([line, line], p0, [XYData(X, Y), XYData(X, Y)])
+        @test_throws ArgumentError XYData(X, [1.0, missing, 2.0, 3.0])
+        @test_throws ArgumentError XYData(X, Y; sigma_x=0.1)
+        @test_throws DomainError CountData(X, [0.5, 1.0, 2.0, 3.0])
+        @test_throws MethodError EventData([1.0], (0.0, 2.0))
+        @test_throws ArgumentError solve(FitProblem(line, p0, data); start=(m=1.0, c=0.0))
         @test_throws ArgumentError fit((x, p) -> p.m .* x .+ p.b, p0, data)     # arguments swapped
         @test_throws ArgumentError fit((p, x) -> p.m, p0, data)                 # scalar result
         @test_throws DomainError fit((p, x) -> p.m .* x .+ log(p.b), p0, data)  # -Inf at the start

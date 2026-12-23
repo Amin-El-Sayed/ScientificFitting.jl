@@ -1,9 +1,11 @@
 const ParameterKey = Union{Symbol, Integer}
 
-_float_vector(name, v) = _finite_vector(name, v isa Real ? [Float64(v)] : collect(Float64, v))
-function _finite_vector(name, v::Vector{Float64})
-    all(isfinite, v) || throw(DomainError(v, "$name must contain only finite numbers"))
-    return v
+function _float_vector(name, v)
+    values = v isa Real ? [v] : v
+    values isa Union{AbstractVector, Tuple} && all(x -> x isa Real, values) ||
+        throw(ArgumentError("$name must be a vector of real numbers without missing values"))
+    all(isfinite, values) || throw(DomainError(v, "$name must contain only finite numbers"))
+    return collect(Float64, values)
 end
 
 """
@@ -15,6 +17,9 @@ An independent earlier measurement of one or several parameters, added to the
 fit as extra observations. The second form has different standard uncertainties
 below and above `mean`; the third takes the covariance matrix of several
 parameters. Parameters are given by name, or by index if `p0` is a vector.
+
+The standard error of a parameter with an asymmetric prior uses the width of the side
+on which the fitted value lies.
 """
 struct Prior
     keys::Vector{ParameterKey}
@@ -65,19 +70,39 @@ function Parameters(p0, bounds, fixed)
     names, shape = _names_and_shape(p0)
     start = _float_vector("p0", values(p0))
     lower, upper = fill(-Inf, length(start)), fill(Inf, length(start))
-    for (key, limits) in _entries(bounds)
+    entries = bounds isa Union{NamedTuple, AbstractDict} ? pairs(bounds) : bounds
+    shape_ok = applicable(iterate, entries) && !(entries isa Pair) && all(_is_bound, entries)
+    shape_ok || throw(ArgumentError(
+        "bounds must look like (tau=(0, Inf),), with the comma at the end, or [2 => (0, Inf)] for a vector p0"))
+    for (key, limits) in entries
         i = _index(names, key)
         lo, hi = Float64.(limits)
         lo < hi || throw(DomainError(limits, "the lower bound of $(names[i]) must be below the upper bound"))
         lo <= start[i] <= hi || throw(DomainError(start[i], "p0 for $(names[i]) lies outside its bounds $limits"))
         lower[i], upper[i] = lo, hi
     end
-    held = [_index(names, key) for key in (fixed isa ParameterKey ? (fixed,) : fixed)]
+    keys_held = fixed isa ParameterKey ? (fixed,) : fixed
+    keys_held isa Union{Tuple, AbstractVector} && all(key -> key isa ParameterKey && !(key isa Bool), keys_held) ||
+        throw(ArgumentError("fixed takes parameter names, for example fixed=(:tau,); the value is the one in p0"))
+    held = [_index(names, key) for key in keys_held]
     return Parameters(names, shape, start, lower, upper, setdiff(eachindex(start), held))
 end
 
-_entries(entries::Union{NamedTuple, AbstractDict}) = pairs(entries)
-_entries(entries) = entries
+_is_bound(entry) = entry isa Pair && first(entry) isa ParameterKey &&
+    last(entry) isa Union{Tuple, AbstractVector} && length(last(entry)) == 2 && all(v -> v isa Real, last(entry))
+
+"""Parameter values given in the form of `p0`, as a vector."""
+function _parameter_values(parameters::Parameters, values)
+    if values isa NamedTuple
+        issetequal(keys(values), parameters.names) || throw(ArgumentError(
+            "start must have the parameters $(join(parameters.names, ", ")), got $(join(keys(values), ", "))"))
+        values = [values[name] for name in parameters.names]
+    end
+    p = _float_vector("start", values)
+    length(p) == length(parameters.start) ||
+        throw(DimensionMismatch("start has $(length(p)) values for $(length(parameters.start)) parameters"))
+    return p
+end
 
 function _index(names::Vector{Symbol}, key::Symbol)
     i = findfirst(==(key), names)

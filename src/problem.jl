@@ -8,7 +8,8 @@ A model, starting values, and data, ready for [`solve`](@ref).
   - `model(p, x)` takes the parameters first and returns one value per element of
     `x`. `p` has the form of `p0`: with `p0 = (A=1.0, tau=2.0)` the model reads
     `p.A` and `p.tau`; with `p0 = [1.0, 2.0]` it reads `p[1]` and `p[2]`.
-  - Several models and data sets are fitted together. They share all parameters.
+  - Several models and data sets are fitted together. They share all parameters, and
+    one common error scale if all have `absolute_sigma=false`.
   - `bounds`: limits per parameter, `(tau=(0, Inf),)`.
   - `fixed`: names of parameters held at their value in `p0`, `(:A,)`.
   - `priors`: one [`Prior`](@ref) or several.
@@ -38,46 +39,56 @@ function FitProblem(models::AbstractVector, p0, datasets::AbstractVector;
     isempty(parameters.free) && throw(ArgumentError("all parameters are fixed; there is nothing to fit"))
     terms = Term[data isa CustomCost ? CustomTerm(data.cost, parameters.shape, data.nobs) :
                  _term(Model(model, parameters.shape), data, autodiff) for (model, data) in zip(models, datasets)]
-    for prior in (priors isa Prior ? (priors,) : priors)
+    priors isa Prior && (priors = (priors,))
+    priors isa Union{Tuple, AbstractVector} && all(prior -> prior isa Prior, priors) ||
+        throw(ArgumentError("priors must be Prior(:tau, 2.0, 0.1) or several of them"))
+    for prior in priors
         push!(terms, PriorTerm(parameters.names, prior))
     end
     problem = FitProblem(parameters, collect(FitData, datasets), terms, _scale_known(terms), autodiff)
-    _check_start(problem)
+    _check_start(problem, parameters.start[parameters.free])
     return problem
 end
 
-# A scale taken from the scatter is a single number in the unit of y. It cannot be
-# weighed against anything that has an absolute scale of its own.
+# A scale taken from the scatter is one number in the unit of y. Priors and counts have
+# their own scale, and data sets share one only if the user says so.
 function _scale_known(terms)
-    unknown = [term isa Union{GaussianTerm, ErrorsInXTerm} && !term.noise.absolute for term in terms]
-    any(unknown) || return true
-    all(unknown) || throw(ArgumentError(
-        "without absolute uncertainties of y the fit cannot be combined with priors, counts, or data sets that have them, because the result would depend on the unit of y; give sigma_y"))
+    scales = [term isa Union{GaussianTerm, ErrorsInXTerm} ? term.noise.scale : :absolute for term in terms]
+    all(==(:absolute), scales) && return true
+    length(terms) == 1 || all(==(:relative), scales) || throw(ArgumentError(
+        "without uncertainties of y the result of a fit with priors or several data sets would depend on the unit of y; give sigma_y. If only the ratio of the errors of several data sets is known, give that with absolute_sigma=false, for example sigma_y=1 for all of them"))
     return false
 end
 
-function _check_start(problem::FitProblem)
-    q = problem.parameters.start[problem.parameters.free]
+function _check_start(problem::FitProblem, q)
+    custom = problem.data[1] isa CustomCost
     cost = try
         _objective(problem, q)
     catch error
         error isa Union{DimensionMismatch, ArgumentError} && rethrow()
-        throw(ArgumentError(
-            "the model failed at the starting values p0 with $(typeof(error)); models take the parameters first, f(p, x)"))
+        call = custom ? "It is called as cost(p)." :
+            "It is called as f(p, x) with all x at once; use broadcasting, for example @. p.a * x + p.b."
+        throw(ArgumentError("the model failed at the starting values: $(sprint(showerror, error))\n$call"))
     end
-    isfinite(cost) || throw(DomainError(problem.parameters.start,
-        "the cost is not finite at the starting values p0; choose p0 so that the model is finite, expected counts are not negative, and densities are positive at the data"))
+    isfinite(cost) || throw(DomainError(_expand(problem.parameters, q),
+        "the model gives no usable values at the starting values; they must be finite, expected counts must not be negative, and densities must be positive"))
+    problem.autodiff isa AutoForwardDiff && try
+        _start_units(problem, q)
+    catch error
+        error isa MethodError || rethrow()
+        throw(ArgumentError("the model works only with Float64 numbers. Either pass autodiff=AutoFiniteDiff(), or create arrays inside the model with the number type of the parameters, for example similar(x, typeof(p.a))"))
+    end
     return nothing
 end
 
 """Cost Q at the free parameters; `Inf` where the model gives no usable value."""
-function _objective(problem::FitProblem, q::AbstractVector{T}) where {T}
+function _objective(problem::FitProblem, q::Vector{Float64})
     p = _expand(problem.parameters, q)
-    cost = zero(T)
+    cost = 0.0
     for term in problem.terms
-        cost += (term isa CostTerm ? _cost(term, p) : sum(abs2, _residual(term, _mean(term, p))))::T
+        cost += (term isa CostTerm ? _cost(term, p) : sum(abs2, _residual(term, _mean(term, p))))::Float64
     end
-    return isfinite(cost) ? cost : T(Inf)
+    return isfinite(cost) ? cost : Inf
 end
 
 """Gradient and curvature of Q with respect to the free parameters."""
@@ -103,7 +114,8 @@ end
 """
     objective(problem::FitProblem) -> function
 
-The minimized cost as a function of the free parameters, for use with other
-minimizers. It equals `-2 log L` up to a constant.
+The cost as a function of a vector of the free parameters, equal to `-2 log L` up to a
+constant. Use it to search for good starting values with a derivative-free global
+optimizer, and finish with `solve(problem; start)`.
 """
-objective(problem::FitProblem) = q -> _objective(problem, collect(float(eltype(q)), q))
+objective(problem::FitProblem) = q -> _objective(problem, collect(Float64, q))
