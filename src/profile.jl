@@ -19,7 +19,7 @@ end
 """Position of a parameter among the free ones."""
 function _free_index(result::FitResult, key)
     parameters = result.problem.parameters
-    i = _index(parameters.names, parameters.shape, key)
+    i = _index(parameters.names, key)
     j = findfirst(==(i), parameters.free)
     j === nothing && throw(ArgumentError("$(parameters.names[i]) was held fixed and has no uncertainty"))
     return j
@@ -79,6 +79,12 @@ function _rise!(line::Line, t)
     alone = zeros(length(best.q))
     alone[held] = line.direction[held]
     guesses = [clamp.(best.q .+ t .* d, lower, upper) for d in (line.previous, line.direction, alone)]
+    if all(guess -> isinf(_objective(result.problem, guess)), guesses)
+        # The model may still have values here if the other parameters move first.
+        others = setdiff(eachindex(best.q), held)
+        append!(guesses, [_with(guess, j => clamp(guess[j] + side * best.unit[j], lower[j], upper[j]))
+            for guess in guesses for j in others for side in (-1, 1)])
+    end
     cost, q = _refit(result, argmin(guess -> _objective(result.problem, guess), guesses), held)
     isfinite(cost) || return cost
     rise = (cost - best.cost) / result.scale
@@ -159,11 +165,12 @@ Profile likelihood of one parameter, or the confidence region of two.
 
 At each value of the named parameters all others are fitted again. With one name the
 result has the `values`, the `rise` of `-2 log L` above its minimum, and the `interval`
-at `level`. The values reach a little beyond the interval.
+at `level`. The values reach a little beyond the interval. If the size of the errors was
+estimated, the rise is that of the sum of squares divided by the estimated scale.
 
 With two names `x` and `y` are points on the border of the region that contains both
 true values with probability `level`; the ellipse of a linear model has the threshold 5.99
-at 95 %. Each point is searched along a ray from the best fit. A region so
+at 95 %. `points` is rounded up to a multiple of 4. Each point is searched along a ray from the best fit. A region so
 bent that a ray leaves and enters it again is not drawn completely.
 """
 function profile(result::FitResult, name::ParameterKey; level::Real=0.95, points::Integer=41)
@@ -192,6 +199,7 @@ end
 function profile(result::FitResult, name1::ParameterKey, name2::ParameterKey; level::Real=0.95, points::Integer=72)
     _require_success(result)
     points >= 8 || throw(DomainError(points, "points must be at least 8"))
+    points = 4cld(points, 4)          # so that there are rays along both axes
     held, threshold = [_free_index(result, name1), _free_index(result, name2)], _threshold(result, level, 2)
     held[1] == held[2] && throw(ArgumentError("a region needs two different parameters"))
     (; q, unit, inverse, active) = result.minimum
@@ -199,8 +207,9 @@ function profile(result::FitResult, name1::ParameterKey, name2::ParameterKey; le
     scaling = any(active[held]) ? Matrix(Diagonal(unit[held])) :
         cholesky(Symmetric(2result.scale .* inverse[held, held])).L
     target = sqrt(threshold)
-    border = map(range(0, 2π; length=points + 1)[1:points]) do angle
-        ray = scaling * [cos(angle), sin(angle)]
+    border = map(0:(points - 1)) do i
+        # Exactly zero along the axes, so that a ray can follow a bound.
+        ray = scaling * [cospi(2i / points), sinpi(2i / points)]
         t = _crossing!(Line(result, held, ray), target, target)
         q[held] .+ t .* ray
     end

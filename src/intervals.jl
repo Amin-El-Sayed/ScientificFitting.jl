@@ -13,17 +13,25 @@ become negative, therefore needs `bounds=(tau=(0, Inf),)`. `:hessian` is the sym
 interval from [`stderror`](@ref); it is the same for linear models with Gaussian errors
 and an approximation for all others.
 
-If the size of the errors was estimated from the scatter, both use the t distribution
+The other parameters are refitted starting from the neighbouring point. If they have a
+second, separate minimum, as an exponential plus a constant can have with very noisy data,
+the interval can be too narrow; the region `profile(result, :a, :tau)` shows this.
+
+If the size of the errors was estimated from the scatter, `-2 log L` is replaced by the
+sum of squares divided by the estimated scale, and both methods use the t distribution
 with `dof_residual(result)` degrees of freedom. Held parameters have `(NaN, NaN)`.
 """
 function confint(result::FitResult; level::Real=0.95, method::Symbol=:profile)
-    parameters = result.problem.parameters
-    return map(eachindex(parameters.names)) do i
-        i in parameters.free ? _confint(result, findfirst(==(i), parameters.free), level, method) : (NaN, NaN)
-    end
+    return _each_parameter(j -> _confint(result, j, level, method), result.problem.parameters)
 end
 confint(result::FitResult, name::ParameterKey; level::Real=0.95, method::Symbol=:profile) =
     _confint(result, _free_index(result, name), level, method)
+
+function _each_parameter(interval, parameters::Parameters)
+    intervals = fill((NaN, NaN), length(parameters.names))
+    intervals[parameters.free] = map(interval, eachindex(parameters.free))
+    return intervals
+end
 
 function _confint(result::FitResult, j, level, method)
     method in (:profile, :hessian) || throw(ArgumentError(
@@ -45,7 +53,9 @@ With `interval=:confidence` the result is `(; prediction, lower, upper)`, where 
 true curve lies between `lower` and `upper` with probability `level` at each `x`.
 With `interval=:prediction` a new measurement does, for `XYData` only. Its error is
 that of the fitted data. If these have different uncertainties, give `sigma_y` for the
-new points. Both intervals propagate the covariance matrix linearly.
+new points, relative like theirs for `absolute_sigma=false`. Both intervals propagate the
+covariance matrix linearly. They are `NaN` where the curve depends on a parameter that
+rests on a bound, because that is not possible there; `confint` gives its limit.
 """
 function predict(result::FitResult, x; interval::Union{Nothing, Symbol}=nothing, level::Real=0.95,
         dataset::Integer=1, sigma_y=nothing)
@@ -63,6 +73,7 @@ function predict(result::FitResult, x; interval::Union{Nothing, Symbol}=nothing,
     J = _jacobian(problem.autodiff, z -> _evaluate(model, _expand(problem.parameters, z), points), minimum.q,
         _steps(problem, minimum.q, minimum.unit))
     variance = vec(sum((J * (2result.scale .* minimum.inverse)) .* J; dims=2))
+    variance[vec(any(!=(0), J[:, minimum.active]; dims=2))] .= NaN
     interval === :prediction && (variance .+= _new_variance(result, term, points, prediction, sigma_y))
     width = sqrt.(_threshold(result, level, 1) .* variance)
     lower, upper = prediction .- width, prediction .+ width
@@ -83,7 +94,8 @@ function _new_variance(result, term::RelativeNoiseTerm, x, f, sigma_y)
 end
 
 function _new_variance_y(result, term, x, sigma_y)
-    sigma_y === nothing || return _sigmas("sigma_y", sigma_y, length(x)) .^ 2
+    scale = term.noise.scale === :unknown ? 1.0 : result.scale
+    sigma_y === nothing || return scale .* _sigmas("sigma_y", sigma_y, length(x)) .^ 2
     return result.scale * _common("sigma_y", _marginal_sigma(term.noise.whitener))^2
 end
 function _new_variance_x(result, term, x)

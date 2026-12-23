@@ -69,7 +69,7 @@ _nobs(term::GaussianTerm) = length(term.y)
 
 # Errors in x and y. The unknown true x are eliminated to first order in the errors,
 # which leaves the covariance V = V_y + S V_x S with the slopes S = diag(df/dx). What
-# remains of the normalization is log det V_y + log det V_x and does not depend on the
+# remains of the normalization is log det V_y and a constant of x, neither depends on the
 # parameters; adding log det V would bias the slope towards zero. Here `m` holds the
 # model values followed by the slopes.
 struct ErrorsInXTerm{A <: Union{Vector{Float64}, Matrix{Float64}}} <: ResidualTerm
@@ -113,9 +113,8 @@ function _residual_jacobian(term::ErrorsInXTerm, m, J)
 end
 _times(v::Vector, A) = v .* A
 _times(V::Matrix, A) = V * A
-_constant(term::ErrorsInXTerm) = 2length(term.y) * log(2π) + term.noise.logdet + _logdet(term.variance_x)
-_logdet(v::Vector) = sum(log, v)
-_logdet(V::Matrix) = logdet(cholesky(Symmetric(V)))
+# Without the constant part of x, so that the likelihood becomes that of exact x for sigma_x -> 0.
+_constant(term::ErrorsInXTerm) = length(term.y) * log(2π) + term.noise.logdet
 _nobs(term::ErrorsInXTerm) = length(term.y)
 
 # Poisson counts as squared residuals: r = sign(n - m) * sqrt(deviance). With
@@ -251,10 +250,7 @@ function _cost(term::RelativeNoiseTerm, p)
     f, vy, v = _values_and_variances(term, p)
     return sum(@. (term.y - f)^2 / v + log(vy))
 end
-function _constant(term::RelativeNoiseTerm)
-    n = length(term.y)
-    return term.variance_x === nothing ? n * log(2π) : 2n * log(2π) + sum(log, term.variance_x)
-end
+_constant(term::RelativeNoiseTerm) = length(term.y) * log(2π)
 _nobs(term::RelativeNoiseTerm) = length(term.y)
 
 struct CustomTerm <: CostTerm
@@ -336,4 +332,7 @@ function _simplified(term::RelativeNoiseTerm)
     variance = @. term.variance_y + term.relative^2 * $(sum(abs2, term.y) / length(term.y))
     return GaussianTerm(term.model, term.x, term.y, Noise(1 ./ sqrt.(variance), sum(log, variance), :absolute))
 end
-_term(model, data::CustomCost, _) = CustomTerm(data.cost, model.shape, data.nobs)
+function _term(model, data::CustomCost, _)
+    model.f === nothing || throw(ArgumentError("a CustomCost takes no model; use fit(cost, p0)"))
+    return CustomTerm(data.cost, model.shape, data.nobs)
+end

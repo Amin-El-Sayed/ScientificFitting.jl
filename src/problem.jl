@@ -15,8 +15,7 @@ A model, starting values, and data, ready for [`solve`](@ref).
   - `priors`: one [`Prior`](@ref) or several.
   - `autodiff=AutoFiniteDiff()` is needed for models that accept only `Float64`.
 
-If `p0` is a vector, `bounds`, `fixed` and `priors` use indices, for example
-`bounds=[2 => (0, Inf)]`.
+If `p0` is a vector, use positions instead of names, for example `bounds=[2 => (0, Inf)]`.
 """
 struct FitProblem
     parameters::Parameters
@@ -44,7 +43,7 @@ function FitProblem(models::AbstractVector, p0, datasets::AbstractVector;
     priors isa Union{Tuple, AbstractVector} && all(prior -> prior isa Prior, priors) ||
         throw(ArgumentError("priors must be Prior(:tau, 2.0, 0.1) or several of them"))
     for prior in priors
-        push!(terms, PriorTerm([_index(parameters.names, parameters.shape, key) for key in prior.keys], prior))
+        push!(terms, PriorTerm([_index(parameters.names, key) for key in prior.keys], prior))
     end
     problem = FitProblem(parameters, collect(FitData, datasets), terms, _scale_known(terms), autodiff)
     _check_start(problem, parameters.start[parameters.free])
@@ -115,8 +114,12 @@ end
 """
     objective(problem::FitProblem) -> function
 
-The cost as a function of a vector of the free parameters, equal to `-2 log L` up to a
-constant. Use it to search for good starting values with a derivative-free global
-optimizer, and finish with `solve(problem; start)`.
+The cost as a function of all parameters, in the form of `p0` or as a vector. It equals
+`-2 log L` up to a constant, or the sum of squares if the size of the errors is estimated.
+Use it to search for good starting values with a derivative-free global optimizer, and
+finish with `solve(problem; start)`.
 """
-objective(problem::FitProblem) = q -> _objective(problem, collect(Float64, q))
+function objective(problem::FitProblem)
+    parameters = problem.parameters
+    return p -> _objective(problem, _parameter_values(parameters, p)[parameters.free])
+end

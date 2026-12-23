@@ -2,6 +2,28 @@
 @testset "errors in x, $(nameof(typeof(autodiff)))" for autodiff in MODES
     straight(p, x) = @. p[1] + p[2] * x
 
+    @testset "likelihood without the constant of x" begin
+        x, y = collect(1.0:6), [2.1, 3.9, 6.2, 7.8, 10.1, 12.2]
+        exact_x = fit(straight, [0.0, 2.0], XYData(x, y; sigma_y=0.1); autodiff)
+        nearly = fit(straight, [0.0, 2.0], XYData(x, y; sigma_y=0.1, sigma_x=1e-6); autodiff)
+        @test loglikelihood(nearly) ≈ loglikelihood(exact_x) rtol = 1e-6
+        relative(c) = fit(straight, [0.0, 2.0], XYData(x, y; sigma_y=0.1c, sigma_x=0.05c, absolute_sigma=false); autodiff)
+        @test loglikelihood(relative(1)) ≈ loglikelihood(relative(100)) rtol = 1e-6
+    end
+
+    @testset "a common error and independent ones" begin
+        x, y = collect(1.0:6), [2.1, 3.9, 6.2, 7.8, 10.1, 12.2]
+        A = [ones(6) x]
+        V = 0.09I + 0.25ones(6, 6)
+        result = fit(straight, [0.0, 2.0], XYData(x, y; sigma_y=0.3, cov_y=0.25ones(6, 6)); autodiff)
+        @test coef(result) ≈ (A' * (V \ A)) \ (A' * (V \ y)) rtol = 1e-6
+        @test vcov(result) ≈ inv(A' * (V \ A)) rtol = 1e-6
+        @test vcov(result) == vcov(result)'
+        summed = fit(straight, [0.0, 2.0], XYData(x, y; sigma_y=0.3, cov_x=0.01I(6) + 0.04ones(6, 6)); autodiff)
+        split = fit(straight, [0.0, 2.0], XYData(x, y; sigma_y=0.3, sigma_x=0.1, cov_x=0.04ones(6, 6)); autodiff)
+        @test coef(split) ≈ coef(summed)
+    end
+
     @testset "Pearson's data with York's weights" begin
         # York, Evensen, Martinez, De Basabe Delgado, Am. J. Phys. 72, 367 (2004).
         x = [0.0, 0.9, 1.8, 2.6, 3.3, 4.4, 5.2, 6.1, 6.5, 7.4]

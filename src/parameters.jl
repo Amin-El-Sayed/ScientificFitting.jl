@@ -4,6 +4,7 @@ function _float_vector(name, v)
     values = v isa Real ? [v] : v
     values isa Union{AbstractVector, Tuple} && all(x -> x isa Real, values) ||
         throw(ArgumentError("$name must be a vector of real numbers without missing values"))
+    isempty(values) && throw(ArgumentError("$name must not be empty"))
     all(isfinite, values) || throw(DomainError(v, "$name must contain only finite numbers"))
     return collect(Float64, values)
 end
@@ -16,7 +17,7 @@ end
 An independent earlier measurement of one or several parameters, added to the
 fit as extra observations. The second form has different standard uncertainties
 below and above `mean`; the third takes the covariance matrix of several
-parameters. Parameters are given by name, or by index if `p0` is a vector.
+parameters. A parameter is given by its name or its position in `p0`.
 
 The standard error of a parameter with an asymmetric prior uses the width of the side
 on which the fitted value lies.
@@ -63,7 +64,6 @@ function Parameters(p0, bounds, fixed)
     p0 isa Union{NamedTuple, AbstractVector} || throw(ArgumentError(
         "p0 must be a NamedTuple such as (A=1.0, tau=2.0) or a vector, got $(typeof(p0))"))
     all(v -> v isa Real, values(p0)) || throw(ArgumentError("every value in p0 must be a real number"))
-    isempty(p0) && throw(ArgumentError("p0 must contain at least one parameter"))
     names, shape = _names_and_shape(p0)
     start = _float_vector("p0", values(p0))
     lower, upper = fill(-Inf, length(start)), fill(Inf, length(start))
@@ -72,7 +72,7 @@ function Parameters(p0, bounds, fixed)
     shape_ok || throw(ArgumentError(
         "bounds must look like (tau=(0, Inf),), with the comma at the end, or [2 => (0, Inf)] for a vector p0"))
     for (key, limits) in entries
-        i = _index(names, shape, key)
+        i = _index(names, key)
         lo, hi = Float64.(limits)
         lo < hi || throw(DomainError(limits, "the lower bound of $(names[i]) must be below the upper bound"))
         lo <= start[i] <= hi || throw(DomainError(start[i], "p0 for $(names[i]) lies outside its bounds $limits"))
@@ -81,17 +81,10 @@ function Parameters(p0, bounds, fixed)
     keys_held = fixed isa ParameterKey ? (fixed,) : fixed
     keys_held isa Union{Tuple, AbstractVector} && all(key -> key isa ParameterKey && !(key isa Bool), keys_held) ||
         throw(ArgumentError("fixed takes parameter names, for example fixed=(:tau,); the value is the one in p0"))
-    held = [_index(names, shape, key) for key in keys_held]
+    held = [_index(names, key) for key in keys_held]
     free = setdiff(eachindex(start), held)
     return Parameters(names, shape, start, free, lower[free], upper[free])
 end
-
-# Names for a NamedTuple p0, indices for a vector. A mix could silently mean another parameter.
-_index(names, ::AsNamedTuple, key::Symbol) = _index(names, key)
-_index(names, ::AsVector, key::Integer) = _index(names, key)
-_index(names, shape, key) = throw(ArgumentError(shape isa AsVector ?
-    "p0 is a vector, so parameters are given by index, not by $(repr(key))" :
-    "p0 has names, so parameters are given by name, not by $(repr(key))"))
 
 _is_bound(entry) = entry isa Pair && first(entry) isa ParameterKey &&
     last(entry) isa Union{Tuple, AbstractVector} && length(last(entry)) == 2 && all(v -> v isa Real, last(entry))

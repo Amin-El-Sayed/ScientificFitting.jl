@@ -36,7 +36,6 @@ strictly increasing `x`. Time and memory grow linearly with the number of points
 """
 function exponential_whitening(x::AbstractVector{<:Real}, sigma::Real, correlation_length::Real)
     grid = _float_vector("x", x)
-    isempty(grid) && throw(ArgumentError("x must not be empty"))
     gap = diff(grid)
     all(>(0), gap) || throw(DomainError(x, "x must be strictly increasing"))
     s, ell = _positive("sigma", sigma), _positive("correlation_length", correlation_length)
@@ -76,8 +75,8 @@ function Noise(n::Int; sigma=nothing, covariance=nothing, whitening=nothing, abs
     sigma === nothing && covariance === nothing && return Noise(ones(n), 0.0, :unknown)
     sigma === nothing || (sigma = _sigmas("the uncertainty of $name", sigma, n))
     covariance === nothing && return Noise(1 ./ sigma, 2sum(log, sigma), scale)
-    C = _covariance("the covariance of $name", covariance, n)
-    factor = sigma === nothing ? cholesky(Symmetric(C)) : cholesky(Symmetric(C + Diagonal(sigma .^ 2)))
+    variance = sigma === nothing ? zeros(n) : sigma .^ 2
+    factor = cholesky(Symmetric(_covariance("the covariance of $name", covariance, variance)))
     return Noise(factor, logdet(factor), scale)
 end
 
@@ -87,13 +86,16 @@ function _sigmas(name, sigma, n::Int)
     return _positive(name, sigma)
 end
 
-function _covariance(name, covariance, n::Int)
+"""Checked sum of a covariance matrix and independent variances. A common error alone is singular, the sum is not."""
+function _covariance(name, covariance, variance::Vector{Float64})
+    n = length(variance)
     covariance isa AbstractMatrix ||
         throw(ArgumentError("$name must be a matrix; for independent errors use sigma_y or sigma_x"))
     size(covariance) == (n, n) || throw(DimensionMismatch("$name is $(size(covariance)) for $n data points"))
     C = issparse(covariance) ? SparseMatrixCSC{Float64, Int}(covariance) : Matrix{Float64}(covariance)
     all(isfinite, C) || throw(DomainError(covariance, "$name must contain only finite numbers"))
     isapprox(C, C'; rtol=1e-10) || throw(ArgumentError("$name must be symmetric"))
+    C += Diagonal(variance)
     issuccess(cholesky(Symmetric(C); check=false)) || throw(ArgumentError("$name must be positive definite"))
     return C
 end

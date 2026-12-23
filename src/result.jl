@@ -8,11 +8,12 @@ Result of [`fit`](@ref) and [`solve`](@ref). `result[:tau]` is a fitted value an
   - `covariance`: covariance matrix of all parameters. Held parameters and
     parameters resting on a bound have `NaN`, undetermined ones `Inf` on the diagonal.
   - `chi2`, `ndf`: sum of the squared weighted residuals and degrees of freedom. For
-    counts `chi2` is the Poisson deviance, without absolute uncertainties of `y` it is
-    in units of `y` squared. `NaN` for events and custom costs.
+    counts `chi2` is the Poisson deviance, without `sigma_y` it is in units of `y`
+    squared. Each prior adds its squared deviation. `NaN` for events and custom costs.
   - `pvalue`: probability of a larger `chi2` if the model is right. `NaN` if there is
     no `chi2` or the size of the errors was estimated.
-  - `scale`: 1, or `chi2/ndf` if the size of the errors was estimated.
+  - `scale`: 1, or `chi2/ndf` if the size of the errors was estimated. For exact data it does
+    not fall below errors of about 1e-9 of the values, where rounding begins.
   - `minus2loglikelihood`: complete `-2 log L` at the minimum.
   - `retcode`: `ReturnCode.Success` or `ReturnCode.Failure`; `message` gives the reason.
 """
@@ -39,7 +40,7 @@ function FitResult(problem::FitProblem, minimum::Minimum, integrals_exact::Bool)
     ndf = n - k
     testable = !any(term -> term isa Union{EventTerm, CustomTerm}, problem.terms)
     chi2 = testable ? sum(term -> sum(abs2, _pull(term, values)), problem.terms) : NaN
-    scale = problem.scale_known ? 1.0 : ndf > 0 ? minimum.cost / ndf : NaN
+    scale = _scale(problem, minimum.cost, k)
     pvalue = testable && problem.scale_known && ndf > 0 ? _pvalue(problem, values, chi2, k) : NaN
     success = minimum.success && integrals_exact
     message = !minimum.success ? _message(problem, minimum) : success ? "converged" :
@@ -83,12 +84,12 @@ function _message(problem::FitProblem, minimum::Minimum)
     !problem.scale_known && sum(_nobs, problem.terms) <= length(minimum.q) &&
         return "no more data points than parameters; without sigma_y the uncertainties cannot be estimated"
     names = problem.parameters.names[problem.parameters.free][minimum.undetermined]
-    isempty(names) || return "the data do not determine $(join(names, ", "))" *
+    isempty(names) || return "the data do not determine $(join(names, ", ")) near the last point; try other starting values, or hold a parameter with fixed" *
         (any(term -> term isa EventTerm && term.total === nothing, problem.terms) ?
          "; without extended=true the density must be normalized" : "") *
         (any(term -> term isa CustomTerm, problem.terms) ? ", or the cost is not smooth at its minimum" : "")
     isfinite(minimum.distance) || return "the derivatives of the cost are not finite"
-    return "no minimum found; the last point is about $(round(minimum.distance; sigdigits=2)) standard errors away from one"
+    return "no minimum found; the last point is about $(round(minimum.distance; sigdigits=2)) standard errors away from one; try other starting values"
 end
 
 Base.getindex(result::FitResult, key::ParameterKey) = result.values[_index(result.problem.parameters.names, key)]
@@ -119,7 +120,8 @@ fitted(result::FitResult) = reduce(vcat, [_expected(term, result.values) for ter
 """
     residuals(result; weighted=true) -> Vector
 
-Data minus fit. Weighted residuals are the quantities whose squares add up to `chi2`:
+Data minus fit. Weighted residuals are the quantities whose squares add up to `chi2`,
+apart from priors:
 `(y - f) / sigma_y`, with the errors of `x` included if there are any, the whitened
 residuals for a covariance matrix, and signed square
 roots of the deviance for counts.

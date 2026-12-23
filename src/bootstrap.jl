@@ -1,7 +1,7 @@
 struct BootstrapResult
     result::FitResult
     samples::Matrix{Float64}      # (free parameter, sample)
-    stderrors::Matrix{Float64}
+    scales::Vector{Float64}       # estimated size of the errors of each sample, 1 if known
     failed::Int
 end
 
@@ -14,7 +14,8 @@ gives intervals that do not rely on the shape of the likelihood; `samples` has o
 column per successful fit and one row per free parameter, `failed` counts the others.
 
 All data are simulated with their stated errors, including values from priors. This
-is not possible for a [`CustomCost`](@ref) and for [`EventData`](@ref) without a domain.
+is not possible for a [`CustomCost`](@ref), for [`EventData`](@ref) without a domain, and
+for a prior with different uncertainties on the two sides.
 """
 function parametric_bootstrap(result::FitResult; samples::Integer=1000, rng::AbstractRNG=default_rng())
     _require_success(result)
@@ -26,12 +27,11 @@ function parametric_bootstrap(result::FitResult; samples::Integer=1000, rng::Abs
         isfinite(_objective(simulated, best.q)) || return nothing
         minimum = _minimize(simulated, best.q, 500, best.unit)
         minimum.success || return nothing
-        scale = _scale(simulated, minimum.cost, length(best.q) - count(minimum.active))
-        return minimum.q, sqrt.(2scale .* diag(minimum.inverse))
+        return minimum.q, _scale(simulated, minimum.cost, length(best.q) - count(minimum.active))
     end
     good = filter(!isnothing, fits)
     isempty(good) && error("none of the simulated data sets could be fitted")
-    return BootstrapResult(result, reduce(hcat, first.(good)), reduce(hcat, last.(good)), samples - length(good))
+    return BootstrapResult(result, reduce(hcat, first.(good)), last.(good), samples - length(good))
 end
 
 """
@@ -39,28 +39,29 @@ end
     confint(bootstrap, name; level=0.95)
 
 Intervals from a [`parametric_bootstrap`](@ref): quantiles of the simulated fits. If the
-size of the errors was estimated, quantiles of `(fit - truth) / stderror` are used,
-which is exact for linear models.
+size of the errors was estimated, the deviation of each simulated fit is first scaled to
+the size estimated from the data, which makes the interval exact for linear models.
+
+The simulation takes the fitted values as the truth. If a parameter was fitted to its
+bound, for example a count rate of zero, that gives no limit; use `confint(result)`.
 """
 function confint(bootstrap::BootstrapResult; level::Real=0.95)
-    parameters = bootstrap.result.problem.parameters
-    return map(eachindex(parameters.names)) do i
-        i in parameters.free ? _confint(bootstrap, findfirst(==(i), parameters.free), level) : (NaN, NaN)
-    end
+    return _each_parameter(j -> _confint(bootstrap, j, level), bootstrap.result.problem.parameters)
 end
 confint(bootstrap::BootstrapResult, name::ParameterKey; level::Real=0.95) =
     _confint(bootstrap, _free_index(bootstrap.result, name), level)
 
 function _confint(bootstrap::BootstrapResult, j, level)
     0 < level < 1 || throw(DomainError(level, "level must lie between 0 and 1"))
-    (; result, samples, stderrors, failed) = bootstrap
+    (; result, samples, scales, failed) = bootstrap
     failed > 0.05size(samples, 2) &&
         @warn "$failed simulated fits failed; intervals from the remaining $(size(samples, 2)) may be too narrow"
-    tails = ((1 - level) / 2, (1 + level) / 2)
-    result.problem.scale_known && return Tuple(quantile(samples[j, :], collect(tails)))
-    best, sigma = result.minimum.q[j], sqrt(2result.scale * result.minimum.inverse[j, j])
-    low, high = quantile((samples[j, :] .- best) ./ stderrors[j, :], collect(tails))
-    return (best - high * sigma, best - low * sigma)
+    result.minimum.active[j] &&
+        @warn "the parameter was fitted to its bound, so the bootstrap gives no limit; use confint(result)"
+    (; lower, upper) = result.problem.parameters
+    best = result.minimum.q[j]
+    values = @. clamp(best + (samples[j, :] - best) * sqrt(result.scale / scales), lower[j], upper[j])
+    return Tuple(quantile(values, [(1 - level) / 2, (1 + level) / 2]))
 end
 
 # `_simulator(term, p, scale)` returns a function that draws the same kind of term with new data.
@@ -113,16 +114,11 @@ end
 function _simulator(term::PriorTerm, p, scale)
     (; keys, below, above) = term.prior
     value = p[term.indices]
-    if below === above
-        draw = _noise_simulator(below, length(value), 1.0)
-        return rng -> PriorTerm(term.indices, Prior(keys, value .+ draw(rng), below, above))
-    end
-    # `below` applies if the true value lies below the measured one.
-    up, down = 1 / only(below.whitener), 1 / only(above.whitener)
-    return function (rng)
-        shift = rand(rng) < up / (up + down) ? up * abs(randn(rng)) : -down * abs(randn(rng))
-        return PriorTerm(term.indices, Prior(keys, value .+ shift, below, above))
-    end
+    # Quantiles of the simulated fits would give the mirrored interval.
+    below.logdet == above.logdet || throw(ArgumentError(
+        "a bootstrap is not possible with an asymmetric prior; use confint(result)"))
+    draw = _noise_simulator(below, length(value), 1.0)
+    return rng -> PriorTerm(term.indices, Prior(keys, value .+ draw(rng), below, above))
 end
 
 # Events follow the density by inverting its integral, tabulated on a fine grid.

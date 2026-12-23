@@ -56,12 +56,26 @@ const Y = [2.9, 5.1, 7.0, 9.1]
     @testset "start by name" begin
         problem = FitProblem(line, (m=1.0, b=0.0), data)
         @test coef(solve(problem; start=(b=0.9, m=2.0))) ≈ exact
-        @test objective(problem)(exact) ≈ sum(abs2, (Y .- exact[1] .* X .- exact[2]) ./ 0.1)
+        cost = sum(abs2, (Y .- exact[1] .* X .- exact[2]) ./ 0.1)
+        @test objective(problem)(exact) ≈ objective(problem)((m=exact[1], b=exact[2])) ≈ cost
+        held = FitProblem(line, (m=1.0, b=exact[2]), data; fixed=:b)
+        @test objective(held)(exact) ≈ cost
+        @test coef(solve(held; start=exact)) ≈ exact
+    end
+
+    @testset "names and positions" begin
+        result = fit(line, (m=1.0, b=0.0), data)
+        @test confint(result, 1) == confint(result, :m)
+        @test coef(fit(line, (m=1.0, b=0.0), data; bounds=[1 => (0, Inf)], fixed=2))[2] == 0
     end
 
     @testset "errors" begin
         p0 = (m=1.0, b=0.0)
         @test_throws DimensionMismatch XYData(X, Y[1:3])
+        @test_throws ArgumentError XYData([], []; sigma_y=1)
+        @test_throws ArgumentError CountData([], [])
+        @test_throws ArgumentError HistogramData([1.0], Int[])
+        @test_throws ArgumentError fit(line, p0, CustomCost(p -> p.m^2 + p.b^2; nobs=3))
         @test_throws DimensionMismatch XYData(X, Y; sigma_y=[0.1, 0.1])
         @test_throws DomainError XYData(X, Y; sigma_y=0.0)
         @test_throws DomainError XYData(X, [1.0, NaN, 2.0, 3.0])

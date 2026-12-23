@@ -224,7 +224,8 @@ end
     solve(problem::FitProblem; start=nothing, maxiters=500) -> FitResult
 
 Minimize the cost of `problem`. `start` replaces the starting values, for example
-to finish a fit found by another minimizer. Without it, a fit with errors in `x` or
+to finish a fit found by another minimizer. Held parameters keep their value from `p0`, and
+values outside the bounds are moved to the bound. Without `start`, a fit with errors in `x` or
 relative errors is preceded by one with constant errors in `y` only.
 
 `result.retcode` is `ReturnCode.Success` only if the result is within 1e-3 standard

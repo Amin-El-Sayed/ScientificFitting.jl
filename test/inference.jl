@@ -126,8 +126,87 @@ end
     exact = quantile(TDist(6), 0.975) * sqrt(s2 * inv(A'A)[1, 1])
     @test (upper - lower) / 2 ≈ exact rtol = 0.05
 
+    # A simulated fit that rests on the bound keeps the interval finite and inside.
+    bounded = fit(line, (a=1.0, b=0.1), XYData(x, y); bounds=(b=(0, Inf),))
+    lower, upper = confint(parametric_bootstrap(bounded; samples=500, rng=Xoshiro(3)), :b)
+    @test 0 <= lower < upper < 2confint(bounded, :b)[2]
+    skewed = fit(line, (a=1.0, b=0.0), XYData(x, y; sigma_y=0.2); priors=Prior(:b, 0.0, (1.0, 3.0)))
+    @test_throws ArgumentError parametric_bootstrap(skewed)
+
     custom = fit(CustomCost(p -> (p.a - 1)^2; nobs=3), (a=0.0,))
     @test_throws ArgumentError parametric_bootstrap(custom)
+end
+
+@testset "at a bound" begin
+    # No event seen: -2 log L rises by 2m, so the limit is half the threshold.
+    constant(p, x) = fill(p.m, length(x))
+    none = fit(constant, (m=1.0,), CountData([1.0], [0]); bounds=(m=(0, Inf),))
+    lower, upper = confint(none, :m)
+    @test lower == 0
+    @test upper ≈ quantile(Chisq(1), 0.95) / 2 rtol = 1e-5
+    @test isnan(predict(none, 1.0; interval=:confidence).upper)
+
+    # With b at its bound the region has two corners on the edge, where only a varies.
+    limit = 5.99146454710798
+    for (sign, bounds) in ((-1, (0, Inf)), (1, (-Inf, 0)))
+        z = 2 .* x .+ sign .* 0.2
+        resting = fit(line, (a=1.0, b=0.0), XYData(x, z; sigma_y=0.3); bounds=(b=bounds,))
+        @test resting[:b] == 0
+        a = x'z / x'x
+        Q(a) = sum(abs2, (z .- a .* x) ./ 0.3)
+        half = sqrt(limit * 0.09 / x'x)
+        for names in ((:a, :b), (:b, :a)), points in (8, 41)
+            region = profile(resting, names...; points)
+            as, bs = names[1] === :a ? (region.x, region.y) : (region.y, region.x)
+            corners = as[abs.(bs) .< 1e-9]
+            @test collect(extrema(corners)) ≈ [a - half, a + half] rtol = 1e-6
+        end
+        @test isnan(predict(resting, 5.0; interval=:confidence).upper)
+    end
+end
+
+@testset "counts near zero" begin
+    # With b held the others must move first for the model to have values at all. The
+    # reference minimizes over a on the convex set where all expected counts are positive.
+    t = collect(0.0:10)
+    counts = [4, 5, 8, 1, 5, 2, 1, 2, 3, 1, 0]
+    deviance(a, b) = 2sum(n > 0 ? m - n + n * log(n / m) : m for (n, m) in zip(counts, a .+ b .* t))
+    function profiled(b)
+        lo, hi = max(0.0, -10b) + 1e-12, 30.0
+        for _ in 1:200
+            u, v = lo + (hi - lo) / 3, hi - (hi - lo) / 3
+            deviance(u, b) < deviance(v, b) ? (hi = v) : (lo = u)
+        end
+        return deviance(lo, b)
+    end
+    for autodiff in MODES
+        result = fit(line, (a=-0.3, b=5.0), CountData(t, counts); autodiff)
+        lower, upper = confint(result, :a)
+        @test profiled(upper) - result.chi2 ≈ quantile(Chisq(1), 0.95) rtol = 1e-4
+        # The lower end lies on the edge of the domain, where a refit cannot converge.
+        @test isnan(lower) || isapprox(profiled(lower) - result.chi2, quantile(Chisq(1), 0.95); rtol=1e-3)
+    end
+end
+
+@testset "exact data" for autodiff in MODES, truth in ([2.0, 1.0], [0.1, 0.3], [1 / 3, 1.0])
+    result = fit(line, (a=1.0, b=0.0), XYData(x, truth[1] .* x .+ truth[2]); autodiff)
+    for (value, (lower, upper)) in zip(truth, confint(result))
+        @test lower <= value <= upper
+        @test upper - lower < 1e-6
+    end
+end
+
+@testset "relative errors of a new point" begin
+    w = [1.0, 2, 1, 2, 1, 2, 1, 2]
+    C = inv(A' * Diagonal(1 ./ w .^ 2) * A)
+    fitted = C * (A' * (y ./ w .^ 2))
+    variance = sum(abs2, (y .- A * fitted) ./ w) / 6
+    half = quantile(TDist(6), 0.975) * sqrt(variance * (1.5^2 + [3.0, 1.0]' * C * [3.0, 1.0]))
+    for factor in (0.1, 1.0, 10.0)
+        result = fit(line, (a=1.0, b=0.0), XYData(x, y; sigma_y=factor .* w, absolute_sigma=false))
+        band = predict(result, 3.0; interval=:prediction, sigma_y=1.5factor)
+        @test band.upper - band.prediction ≈ half rtol = 1e-6
+    end
 end
 
 @testset "no intervals without a valid fit" begin

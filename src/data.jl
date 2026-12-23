@@ -35,7 +35,6 @@ struct XYData <: FitData
     noise::Noise
     variance_x::Union{Nothing, Vector{Float64}, Matrix{Float64}}
     relative::Union{Nothing, Vector{Float64}}
-    XYData(x::Vector, y::Vector{Float64}, noise::Noise, variance_x, relative) = new(x, y, noise, variance_x, relative)
 end
 
 function XYData(x, y; sigma_y=nothing, sigma_x=nothing, cov_y=nothing, cov_x=nothing, whitening=nothing,
@@ -51,7 +50,7 @@ function XYData(x, y; sigma_y=nothing, sigma_x=nothing, cov_y=nothing, cov_x=not
         sigma_y === cov_y === relative_sigma_y && throw(ArgumentError(
             "uncertainties of x need an uncertainty of y as well; if only x is uncertain, fit x as a function of y"))
         variance_x = sigma_x === nothing ? zeros(n) : _sigmas("the uncertainty of x", sigma_x, n) .^ 2
-        cov_x === nothing || (variance_x = _covariance("the covariance of x", cov_x, n) + Diagonal(variance_x))
+        cov_x === nothing || (variance_x = Matrix(_covariance("the covariance of x", cov_x, variance_x)))
     end
     relative = nothing
     if relative_sigma_y !== nothing
@@ -120,19 +119,17 @@ meaningless fit without `extended=true`.
 struct EventData <: FitData
     events::Vector
     domain::Union{Nothing, Tuple{Float64, Float64}}
-    EventData(events::Vector, domain::Union{Nothing, Tuple{Float64, Float64}}, ::Val{:checked}) = new(events, domain)
-end
-
-function EventData(events::AbstractVector; extended::Bool=false, domain=nothing)
-    isempty(events) && throw(ArgumentError("events must not be empty"))
-    values = _points("events", events)
-    extended == (domain !== nothing) ||
-        throw(ArgumentError("extended=true and domain=(a, b) belong together"))
-    extended || return EventData(values, nothing, Val(:checked))
-    a, b = Float64.(domain)
-    isfinite(a) && isfinite(b) && a < b || throw(DomainError(domain, "domain must be a finite interval (a, b) with a < b"))
-    all(v -> a <= v <= b, values) || throw(DomainError(domain, "domain does not contain all events"))
-    return EventData(values, (a, b), Val(:checked))
+    function EventData(events::AbstractVector; extended::Bool=false, domain=nothing)
+        isempty(events) && throw(ArgumentError("events must not be empty"))
+        values = _points("events", events)
+        extended == (domain !== nothing) ||
+            throw(ArgumentError("extended=true and domain=(a, b) belong together"))
+        extended || return new(values, nothing)
+        a, b = Float64.(domain)
+        isfinite(a) && isfinite(b) && a < b || throw(DomainError(domain, "domain must be a finite interval (a, b) with a < b"))
+        all(v -> a <= v <= b, values) || throw(DomainError(domain, "domain does not contain all events"))
+        return new(values, (a, b))
+    end
 end
 
 """
