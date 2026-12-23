@@ -1,0 +1,103 @@
+"""
+    WhiteningOperator(whiten!; logdet_covariance, marginal_sigma=nothing)
+
+A data covariance `C` given by its action instead of a matrix. `whiten!(out, r)`
+must write `W * r` into `out`, where `W'W = inv(C)`, and must accept views.
+`logdet_covariance` is `log(det(C))`. `marginal_sigma`, the standard uncertainty
+of the individual points, is used only for error bars and prediction bands.
+"""
+struct WhiteningOperator
+    whiten!::Any
+    logdet_covariance::Float64
+    marginal_sigma::Union{Nothing, Float64, Vector{Float64}}
+end
+
+function WhiteningOperator(whiten!; logdet_covariance::Real, marginal_sigma=nothing)
+    isfinite(logdet_covariance) || throw(DomainError(logdet_covariance, "logdet_covariance must be finite"))
+    sigma = marginal_sigma === nothing ? nothing : _positive("marginal_sigma", marginal_sigma)
+    return WhiteningOperator(whiten!, logdet_covariance, sigma)
+end
+
+function _positive(name, sigma::Real)
+    isfinite(sigma) && sigma > 0 || throw(DomainError(sigma, "$name must be finite and positive"))
+    return Float64(sigma)
+end
+_positive(name, sigma::AbstractVector) = Float64[_positive(name, s) for s in sigma]
+
+"""
+    exponential_whitening(x, sigma, correlation_length) -> WhiteningOperator
+
+Noise with covariance `sigma^2 * exp(-abs(x[i] - x[j]) / correlation_length)`, for
+strictly increasing `x`. Time and memory grow linearly with the number of points.
+"""
+function exponential_whitening(x::AbstractVector{<:Real}, sigma::Real, correlation_length::Real)
+    grid = _float_vector("x", x)
+    isempty(grid) && throw(ArgumentError("x must not be empty"))
+    gap = diff(grid)
+    all(>(0), gap) || throw(DomainError(x, "x must be strictly increasing"))
+    s, ell = _positive("sigma", sigma), _positive("correlation_length", correlation_length)
+    rho = exp.(-gap ./ ell)
+    innovation = -expm1.(-2 .* gap ./ ell)          # 1 - rho^2 without cancellation
+    scale = 1 ./ (s .* sqrt.(innovation))
+    function whiten!(out, r)
+        length(r) == length(grid) ||
+            throw(DimensionMismatch("$(length(r)) residuals for $(length(grid)) values of x"))
+        out[1] = r[1] / s
+        for i in 2:length(r)
+            out[i] = (r[i] - rho[i - 1] * r[i - 1]) * scale[i - 1]
+        end
+        return out
+    end
+    return WhiteningOperator(whiten!; logdet_covariance=2length(grid) * log(s) + sum(log, innovation),
+        marginal_sigma=s)
+end
+
+# `whitener` maps residuals to unit variance: 1 ./ sigma, a Cholesky factor of the
+# covariance, or a WhiteningOperator. Without `absolute`, only up to a common factor.
+struct Noise
+    whitener::Any
+    logdet::Float64
+    absolute::Bool
+end
+
+function Noise(n::Int; sigma, covariance, whitening, absolute::Bool)
+    if whitening !== nothing
+        sigma === nothing && covariance === nothing ||
+            throw(ArgumentError("whitening already describes the complete noise; do not combine it with sigma_y or cov_y"))
+        whitening isa WhiteningOperator || throw(ArgumentError("whitening must be a WhiteningOperator"))
+        return Noise(whitening, whitening.logdet_covariance, absolute)
+    end
+    sigma === nothing && covariance === nothing && return Noise(ones(n), 0.0, false)
+    if sigma !== nothing
+        sigma isa Real || length(sigma) == n ||
+            throw(DimensionMismatch("sigma_y has $(length(sigma)) values for $n data points"))
+        sigma = sigma isa Real ? fill(_positive("sigma_y", sigma), n) : _positive("sigma_y", sigma)
+    end
+    covariance === nothing && return Noise(1 ./ sigma, 2sum(log, sigma), absolute)
+    factor = _covariance_factor(covariance, n, sigma)
+    return Noise(factor, logdet(factor), absolute)
+end
+
+function _covariance_factor(covariance::AbstractMatrix, n::Int, sigma)
+    size(covariance) == (n, n) || throw(DimensionMismatch("cov_y is $(size(covariance)) for $n data points"))
+    C = issparse(covariance) ? SparseMatrixCSC{Float64, Int}(covariance) : Matrix{Float64}(covariance)
+    all(isfinite, C) || throw(DomainError(covariance, "cov_y must contain only finite numbers"))
+    isapprox(C, C'; rtol=1e-10) || throw(ArgumentError("cov_y must be symmetric"))
+    sigma === nothing || (C += Diagonal(sigma .^ 2))
+    factor = cholesky(Symmetric(C); check=false)
+    issuccess(factor) || throw(ArgumentError("cov_y must be positive definite"))
+    return factor
+end
+
+_whiten(noise::Noise, r::AbstractVecOrMat{Float64}) = _whiten(noise.whitener, r)
+_whiten(weights::Vector{Float64}, r) = weights .* r
+_whiten(factor::Cholesky, r) = factor.L \ r
+# CHOLMOD permutes rows; PtL is the factor in the original order.
+_whiten(factor::SparseArrays.CHOLMOD.Factor, r) = Array(factor.PtL \ r)
+function _whiten(operator::WhiteningOperator, r)
+    out = similar(r)
+    for j in axes(r, 2)
+        operator.whiten!(view(out, :, j), view(r, :, j))
+    end
+    return out
+end

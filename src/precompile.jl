@@ -1,25 +1,15 @@
-# Cache common numerical and reporting kernels at installation, not at first fit.
-# These tiny deterministic workloads never load plotting or call foreign runtimes.
 @setup_workload begin
-    x = collect(0.0:5.0)
-    y = [0.8, 2.9, 4.7, 6.8, 8.7, 10.9]
-    model = (x, p) -> @. p[1] * x + p[2]
-    counts = [4.0, 6.0, 8.0]
-    rate_model = (x, p) -> fill(p[1], length(x))
-
+    x = collect(0.5:1.0:7.5)
+    y = [0.8, 2.9, 4.7, 6.8, 8.7, 10.9, 12.8, 15.1]
+    line(p, x) = @. p.a * x + p.b
+    curve(p, x) = @. p[1] * x + p[2] + p[3] * x^2
+    density(p, x) = @. exp(-((x - p.a) / p.b)^2 / 2) / (p.b * sqrt(2π))
     @compile_workload begin
-        for derivatives in (:auto, :finite)
-            # derivatives=:finite wraps models in the typed-callback boundary
-            # inside FitProblem, so this precompiles the shared pipeline.
-            result = fit_model(model, x, y; p0=[1.0, 0.0], sigma_y=fill(0.2, length(x)), derivatives)
-            predict(result, x; uncertainty=true)
-            report_text(result)
-            diagnostic_dashboard_text(result)
-
-            poisson = fit_poisson_model(rate_model, x[1:3], counts;
-                                        p0=[5.0], derivatives)
-            report_text(poisson)
-            diagnostic_dashboard_text(poisson)
+        for autodiff in (AutoForwardDiff(), AutoFiniteDiff())
+            fit(line, (a=1.0, b=0.5), XYData(x, y; sigma_y=0.2); autodiff, bounds=(b=(-5, 5),), priors=Prior(:b, 0, 1))
+            fit(curve, [1.0, 0.5, 0.0], XYData(x, y); autodiff)
+            fit(line, (a=1.0, b=2.0), HistogramData(0:8, round.(y)); autodiff)
+            fit(density, (a=0.1, b=1.0), EventData([-1.0, 0.2, 0.4, 1.1, -0.3]); autodiff)
         end
     end
 end

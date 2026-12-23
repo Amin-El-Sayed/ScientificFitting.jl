@@ -1,60 +1,56 @@
-"""
-Typed boundary for foreign callbacks evaluated with finite differences.
+# Derivatives with respect to the free parameters q, by dual numbers or by central
+# differences. Differences use steps in units of the standard errors (`sigma`), which
+# makes them independent of parameter units and balances truncation against rounding.
 
-The function field is deliberately abstract: the solver specializes on its
-declared return type, not each runtime-created Python closure. One dynamic
-dispatch per callback lets these fits share precompiled numerical code. Only
-automatic differentiation (`derivatives=:auto`) bypasses this adapter. With
-`derivatives=:finite`, every plain `Function`, native Julia or foreign, is
-wrapped, and each call asserts the declared return type `R`
-(`Vector{Float64}` for vector models, `Float64` for scalar objectives).
-"""
-struct _TypedCallback{R}
-    f::Function
-end
-(callback::_TypedCallback{R})(args...) where {R} = callback.f(args...)::R
+# Parameter duals are always outermost. ForwardDiff orders its own tags by a counter
+# that restarts in every session, so precompiled code needs an explicit order when a
+# model uses ForwardDiff itself.
+struct ParameterTag end
+ForwardDiff.:≺(::Type{ParameterTag}, ::Type{<:ForwardDiff.Tag}) = true
+ForwardDiff.:≺(::Type{<:ForwardDiff.Tag}, ::Type{ParameterTag}) = false
+ForwardDiff.:≺(::Type{ParameterTag}, ::Type{ParameterTag}) = false
 
-"""Share one precompiled pipeline across model types when finite differences apply."""
-_finite_model_boundary(model, derivatives::Symbol) =
-    derivatives == :finite && model isa Function && !(model isa _TypedCallback) ?
-        _TypedCallback{Vector{Float64}}(model) : model
-
-"""Validate the differentiation policy stored with a problem and its refits."""
-function _validate_derivatives(mode::Symbol)
-    mode in (:auto, :finite) || throw(ArgumentError("derivatives must be :auto or :finite"))
-    return mode
+function _jacobian(::AutoForwardDiff, f, q, sigma)
+    config = ForwardDiff.JacobianConfig(f, q, ForwardDiff.Chunk(q), ParameterTag())
+    return ForwardDiff.jacobian(f, q, config, Val(false))
 end
 
-"""Select SciML's derivative provider without passing dual numbers to foreign callbacks."""
-function _optimization_ad(problem; second_order::Bool=false)
-    ad = _derivative_mode(problem) == :finite ? AutoFiniteDiff(fdtype=Val(:central)) : AutoForwardDiff()
-    return second_order ? DifferentiationInterface.SecondOrder(ad, ad) : ad
-end
-
-"""Reject invalid starting derivatives before a solver can propagate NaNs into parameters."""
-function _check_initial_derivatives(problem, objective, p, capabilities)
-    capabilities.gradient || capabilities.hessian || return nothing
-    gradient = DifferentiationInterface.gradient(objective, _optimization_ad(problem), p)
-    invalid = !all(isfinite, gradient) ? "gradient" :
-        capabilities.hessian && !all(isfinite, _derivative_hessian(problem, objective, p)) ? "Hessian" : nothing
-    if invalid !== nothing
-        hint = _derivative_mode(problem) == :auto ?
-            " For AD-incompatible models, explicitly select derivatives=:finite." : ""
-        throw(ArgumentError("initial cost is finite, but its $invalid contains NaN or Inf. " *
-            "Check differentiability, parameter scales, and distribution support at p0." * hint))
+function _jacobian(::AutoFiniteDiff, f, q, sigma)
+    columns = map(eachindex(q)) do j
+        h = _step(q[j], sigma[j], 1 / 3, 1e-3)
+        (f(_shift(q, j => h)) .- f(_shift(q, j => -h))) ./ 2h
     end
-    return nothing
+    return reduce(hcat, columns)
 end
 
-"""Differentiate vector predictions/residuals with the same policy as the objective."""
-function _derivative_jacobian(problem, f, p)
-    return _derivative_mode(problem) == :finite ?
-           FiniteDiff.finite_difference_jacobian(f, p, Val(:central)) :
-           ForwardDiff.jacobian(f, p)
+"""Second derivatives of a vector function: element `[i, j, l]` is `d²f[i] / dq[j] dq[l]`."""
+function _second_derivatives(ad::AutoForwardDiff, f, q, sigma)
+    J = _jacobian(ad, z -> vec(_jacobian(ad, f, z, sigma)), q, sigma)
+    return reshape(J, :, length(q), length(q))
 end
 
-"""Differentiate the complete cost, including covariance normalization and constraints."""
-function _derivative_hessian(problem, f, p)
-    return _derivative_mode(problem) == :finite ?
-           FiniteDiff.finite_difference_hessian(f, p) : ForwardDiff.hessian(f, p)
+function _second_derivatives(::AutoFiniteDiff, f, q, sigma)
+    k, center = length(q), f(q)
+    h = [_step(q[j], sigma[j], 1 / 4, 1e-2) for j in 1:k]
+    D = Array{Float64}(undef, length(center), k, k)
+    for j in 1:k
+        D[:, j, j] = (f(_shift(q, j => h[j])) .- 2 .* center .+ f(_shift(q, j => -h[j]))) ./ h[j]^2
+        for l in 1:(j - 1)
+            D[:, j, l] = D[:, l, j] =
+                (f(_shift(q, j => h[j], l => h[l])) .- f(_shift(q, j => h[j], l => -h[l])) .-
+                 f(_shift(q, j => -h[j], l => h[l])) .+ f(_shift(q, j => -h[j], l => -h[l]))) ./ (4h[j] * h[l])
+        end
+    end
+    return D
+end
+
+# Rounding error of a function value, in units of its standard error, is about eps * |q / sigma|.
+_step(q, sigma, exponent, smallest) = sigma * max((eps() * abs(q) / sigma)^exponent, smallest)
+
+function _shift(q, moves...)
+    shifted = copy(q)
+    for (j, h) in moves
+        shifted[j] += h
+    end
+    return shifted
 end
