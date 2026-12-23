@@ -30,20 +30,21 @@ FitProblem(model, p0, data::FitData; kwargs...) = FitProblem([model], p0, [data]
 FitProblem(cost::CustomCost, p0; kwargs...) = FitProblem([nothing], p0, [cost]; kwargs...)
 
 function FitProblem(models::AbstractVector, p0, datasets::AbstractVector;
-        bounds=(;), fixed=(), priors=(), autodiff::Union{AutoForwardDiff, AutoFiniteDiff}=AutoForwardDiff())
+        bounds=(;), fixed=(), priors=(), autodiff=AutoForwardDiff())
+    autodiff in (AutoForwardDiff(), AutoFiniteDiff()) ||
+        throw(ArgumentError("autodiff must be AutoForwardDiff() or AutoFiniteDiff(), without options"))
     length(models) == length(datasets) && !isempty(datasets) ||
         throw(DimensionMismatch("got $(length(models)) models for $(length(datasets)) data sets"))
     all(d -> d isa FitData, datasets) || throw(ArgumentError(
         "data must be XYData, CountData, HistogramData, or EventData, for example XYData(x, y; sigma_y=0.1)"))
     parameters = Parameters(p0, bounds, fixed)
     isempty(parameters.free) && throw(ArgumentError("all parameters are fixed; there is nothing to fit"))
-    terms = Term[data isa CustomCost ? CustomTerm(data.cost, parameters.shape, data.nobs) :
-                 _term(Model(model, parameters.shape), data, autodiff) for (model, data) in zip(models, datasets)]
+    terms = Term[_term(Model(model, parameters.shape), data, autodiff) for (model, data) in zip(models, datasets)]
     priors isa Prior && (priors = (priors,))
     priors isa Union{Tuple, AbstractVector} && all(prior -> prior isa Prior, priors) ||
         throw(ArgumentError("priors must be Prior(:tau, 2.0, 0.1) or several of them"))
     for prior in priors
-        push!(terms, PriorTerm(parameters.names, prior))
+        push!(terms, PriorTerm([_index(parameters.names, parameters.shape, key) for key in prior.keys], prior))
     end
     problem = FitProblem(parameters, collect(FitData, datasets), terms, _scale_known(terms), autodiff)
     _check_start(problem, parameters.start[parameters.free])
@@ -73,7 +74,7 @@ function _check_start(problem::FitProblem, q)
     isfinite(cost) || throw(DomainError(_expand(problem.parameters, q),
         "the model gives no usable values at the starting values; they must be finite, expected counts must not be negative, and densities must be positive"))
     problem.autodiff isa AutoForwardDiff && try
-        _start_units(problem, q)
+        _curvatures(problem, q, _steps(problem, q, _guess(q)))
     catch error
         error isa MethodError || rethrow()
         throw(ArgumentError("the model works only with Float64 numbers. Either pass autodiff=AutoFiniteDiff(), or create arrays inside the model with the number type of the parameters, for example similar(x, typeof(p.a))"))
@@ -92,18 +93,18 @@ function _objective(problem::FitProblem, q::Vector{Float64})
 end
 
 """Gradient and curvature of Q with respect to the free parameters."""
-function _curvatures(problem::FitProblem, q::Vector{Float64}, sigma::Vector{Float64})
+function _curvatures(problem::FitProblem, q::Vector{Float64}, steps::Steps)
     k = length(q)
     g, H = zeros(k), zeros(k, k)
     for term in problem.terms
         if term isa ResidualTerm
             mean = z -> _mean(term, _expand(problem.parameters, z))
-            gi, Hi = _curvature(term, mean(q), _jacobian(problem.autodiff, mean, q, sigma),
-                () -> _second_derivatives(problem.autodiff, mean, q, sigma))
+            gi, Hi = _curvature(term, mean(q), _jacobian(problem.autodiff, mean, q, steps),
+                () -> _second_derivatives(problem.autodiff, mean, q, steps))
         else
             cost = z -> [_cost(term, _expand(problem.parameters, z))]
-            gi = vec(_jacobian(problem.autodiff, cost, q, sigma))
-            Hi = reshape(_second_derivatives(problem.autodiff, cost, q, sigma), k, k)
+            gi = vec(_jacobian(problem.autodiff, cost, q, steps))
+            Hi = reshape(_second_derivatives(problem.autodiff, cost, q, steps), k, k)
         end
         g .+= gi
         H .+= Hi

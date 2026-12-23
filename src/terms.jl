@@ -11,6 +11,9 @@ abstract type Term end
 abstract type ResidualTerm <: Term end
 abstract type CostTerm <: Term end
 
+_constant(::CostTerm) = 0.0
+_nevents(term::Term) = _nobs(term)
+
 function _curvature(term::ResidualTerm, m, J, D)
     Jr = _residual_jacobian(term, m, J)
     return 2 .* (Jr' * _residual(term, m)), 2 .* (Jr' * Jr)
@@ -25,20 +28,26 @@ struct Model
     shape::Any
 end
 
+_call(f, shape, p, x...) = f(shape(p), x...)
+
 # The solver may try parameters outside the domain of a log or sqrt. NaN makes it turn back.
-function _call(f, shape, arguments...)
+function _or_nan(evaluate, nan)
     try
-        return f(shape(first(arguments)), Base.tail(arguments)...)
+        return evaluate()
     catch error
-        error isa DomainError ? NaN : rethrow()
+        error isa DomainError ? nan() : rethrow()
     end
 end
 
 function (model::Model)(p::AbstractVector{T}, x::Vector{X}) where {T, X}
     V = X <: Real ? promote_type(T, X) : T
+    return _or_nan(() -> _evaluate(model, p, x), () -> fill(V(NaN), length(x)))::Vector{V}
+end
+
+function _evaluate(model::Model, p::AbstractVector{T}, x::Vector{X}) where {T, X}
+    V = X <: Real ? promote_type(T, X) : T
     # Copies protect data and results from models that change or reuse arrays.
     values = _call(model.f, model.shape, p, copy(x))
-    values === NaN && return fill(V(NaN), length(x))
     values isa AbstractVector || throw(ArgumentError(
         "the model must return one value per element of x, but returned a $(typeof(values)); use broadcasting, for example @. p.a * x + p.b"))
     length(values) == length(x) ||
@@ -57,7 +66,6 @@ _residual(term::GaussianTerm, m) = _whiten(term.noise, term.y .- m)
 _residual_jacobian(term::GaussianTerm, m, J) = -_whiten(term.noise, J)
 _constant(term::GaussianTerm) = length(term.y) * log(2π) + term.noise.logdet
 _nobs(term::GaussianTerm) = length(term.y)
-_nevents(term::GaussianTerm) = length(term.y)
 
 # Errors in x and y. The unknown true x are eliminated to first order in the errors,
 # which leaves the covariance V = V_y + S V_x S with the slopes S = diag(df/dx). What
@@ -114,7 +122,6 @@ _constant(term::ErrorsInXTerm) = 2length(term.y) * log(2π) + term.noise.logdet 
 _logdet(v::Vector) = sum(log, v)
 _logdet(V::Matrix) = logdet(cholesky(Symmetric(V)))
 _nobs(term::ErrorsInXTerm) = length(term.y)
-_nevents(term::ErrorsInXTerm) = length(term.y)
 
 # Poisson counts as squared residuals: r = sign(n - m) * sqrt(deviance). With
 # t = (m - n) / n the deviance is 2n * (t - log(1 + t)), evaluated without
@@ -195,27 +202,15 @@ end
 struct PriorTerm <: ResidualTerm
     indices::Vector{Int}
     prior::Prior
-    factor::Union{Nothing, Cholesky{Float64, Matrix{Float64}}}
-end
-function PriorTerm(names::Vector{Symbol}, prior::Prior)
-    indices = [_index(names, key) for key in prior.keys]
-    prior.covariance === nothing && return PriorTerm(indices, prior, nothing)
-    issymmetric(prior.covariance) || throw(ArgumentError("the covariance of a prior must be symmetric"))
-    factor = cholesky(Symmetric(prior.covariance); check=false)
-    issuccess(factor) || throw(ArgumentError("the covariance of a prior must be positive definite"))
-    return PriorTerm(indices, prior, factor)
 end
 _mean(term::PriorTerm, p) = p[term.indices]
-function _prior_whiten(term::PriorTerm, m, r)
-    term.factor === nothing || return term.factor.L \ r
-    return r ./ (m[1] < term.prior.mean[1] ? term.prior.minus[1] : term.prior.plus[1])
-end
-_residual(term::PriorTerm, m) = _prior_whiten(term, m, term.prior.mean .- m)
-_residual_jacobian(term::PriorTerm, m, J) = -_prior_whiten(term, m, J)
-_constant(term::PriorTerm) = length(term.indices) * log(2π) + (term.factor === nothing ?
-    2log((term.prior.minus[1] + term.prior.plus[1]) / 2) : logdet(term.factor))
+_side(prior::Prior, m) = m[1] < prior.mean[1] ? prior.below : prior.above
+_residual(term::PriorTerm, m) = _whiten(_side(term.prior, m), term.prior.mean .- m)
+_residual_jacobian(term::PriorTerm, m, J) = -_whiten(_side(term.prior, m), J)
+# The two halves of an asymmetric prior are normalized together by the mean width.
+_constant(term::PriorTerm) = length(term.indices) * log(2π) +
+    2log((exp(term.prior.below.logdet / 2) + exp(term.prior.above.logdet / 2)) / 2)
 _nobs(term::PriorTerm) = length(term.indices)
-_nevents(term::PriorTerm) = length(term.indices)
 
 # -2 log L of single events. A density that is not positive at an event, or negative
 # anywhere in the domain, is impossible. The cost is infinite there and the solver turns back.
@@ -234,9 +229,7 @@ function _cost(term::EventTerm, p::AbstractVector{T}) where {T}
     total = term.total(p)
     return only(total) >= 0 ? cost + 2only(total) : T(Inf)
 end
-_constant(term::EventTerm) = 0.0
 _nobs(term::EventTerm) = length(term.events)
-_nevents(term::EventTerm) = length(term.events)
 
 # The uncertainty of y grows with the model value. The normalization log det V_y then
 # depends on the parameters, so the cost is no sum of squares.
@@ -268,17 +261,14 @@ function _constant(term::RelativeNoiseTerm)
     return term.variance_x === nothing ? n * log(2π) : 2n * log(2π) + sum(log, term.variance_x)
 end
 _nobs(term::RelativeNoiseTerm) = length(term.y)
-_nevents(term::RelativeNoiseTerm) = length(term.y)
 
 struct CustomTerm <: CostTerm
     cost::Any
     shape::Any
     nobs::Int
 end
-_cost(term::CustomTerm, p::AbstractVector{T}) where {T} = convert(T, _call(term.cost, term.shape, p))::T
-_constant(term::CustomTerm) = 0.0
+_cost(term::CustomTerm, p::AbstractVector{T}) where {T} = _or_nan(() -> convert(T, _call(term.cost, term.shape, p)), () -> T(NaN))::T
 _nobs(term::CustomTerm) = term.nobs
-_nevents(term::CustomTerm) = term.nobs
 
 const QUADRATURE_ORDER = 10
 const DOMAIN_INTERVALS = 64
@@ -331,6 +321,12 @@ function _deviance_moments(m)
     return (first, second - first^2)
 end
 
+"""Largest ratio of a measured value to its error."""
+_magnitude(term::Term) = 1.0
+_magnitude(term::Union{GaussianTerm, ErrorsInXTerm}) = maximum(abs, _whiten(term.noise, term.y); init=1.0)
+_magnitude(term::RelativeNoiseTerm) = 1 / minimum(term.relative)
+_magnitude(term::PoissonTerm) = sqrt(maximum(term.counts; init=1.0))
+
 # What a result reports per observation: the expected value and the weighted residual.
 _expected(term::Term, p) = _mean(term, p)
 _expected(term::Union{ErrorsInXTerm, RelativeNoiseTerm}, p) = term.model(p, term.x)
@@ -345,3 +341,4 @@ function _simplified(term::RelativeNoiseTerm)
     variance = @. term.variance_y + term.relative^2 * $(sum(abs2, term.y) / length(term.y))
     return GaussianTerm(term.model, term.x, term.y, Noise(1 ./ sqrt.(variance), sum(log, variance), :absolute))
 end
+_term(model, data::CustomCost, _) = CustomTerm(data.cost, model.shape, data.nobs)

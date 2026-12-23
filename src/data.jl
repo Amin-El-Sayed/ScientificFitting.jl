@@ -50,8 +50,8 @@ function XYData(x, y; sigma_y=nothing, sigma_x=nothing, cov_y=nothing, cov_x=not
         whitening === nothing || throw(ArgumentError("whitening cannot be combined with sigma_x or cov_x; use cov_y"))
         sigma_y === cov_y === relative_sigma_y && throw(ArgumentError(
             "uncertainties of x need an uncertainty of y as well; if only x is uncertain, fit x as a function of y"))
-        variance_x = sigma_x === nothing ? zeros(n) : _sigmas("sigma_x", sigma_x, n) .^ 2
-        cov_x === nothing || (variance_x = _covariance("cov_x", cov_x, n) + Diagonal(variance_x))
+        variance_x = sigma_x === nothing ? zeros(n) : _sigmas("the uncertainty of x", sigma_x, n) .^ 2
+        cov_x === nothing || (variance_x = _covariance("the covariance of x", cov_x, n) + Diagonal(variance_x))
     end
     relative = nothing
     if relative_sigma_y !== nothing

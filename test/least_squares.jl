@@ -43,6 +43,15 @@
         @test vcov(result) ≈ V rtol = 1e-7
     end
 
+    @testset "an earlier fit as prior" begin
+        # Two halves of the data in sequence give the same line as all data at once.
+        first_half = fit(linear, p0, XYData(x[1:30], y[1:30]; sigma_y=0.06); autodiff)
+        both = fit(linear, p0, XYData(x[31:60], y[31:60]; sigma_y=0.06); autodiff,
+            priors=Prior((:a, :b), coef(first_half), vcov(first_half)))
+        @test coef(both) ≈ A \ y rtol = 1e-7
+        @test vcov(both) ≈ 0.06^2 * inv(A'A) rtol = 1e-7
+    end
+
     @testset "asymmetric prior" begin
         # One observation at each side of the prior mean decides which width applies.
         for (value, sigma) in ((0.0, 0.5), (2.0, 0.2))

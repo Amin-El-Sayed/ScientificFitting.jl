@@ -1,13 +1,13 @@
-# Two minimizers, one verdict. Sums of squares go to CurveFit.jl; anything else to a
-# Newton step with adaptive damping. Neither solver's own convergence claim is used:
-# `_inspect` measures the distance to the minimum in standard errors.
+# Two minimizers, one verdict. Sums of squares go to CurveFit.jl. A damped Newton method
+# solves everything else, and finishes sums of squares whose minimum lies on a bound.
+# Neither solver's own convergence claim is used: `_inspect` measures the distance to
+# the minimum in standard errors.
 
 const TOLERANCE = 1e-3      # allowed distance to the minimum, in standard errors
-const FLAT = 1e-10          # smaller relative curvature means that a direction is undetermined
 const ROUNDS = 3            # restarts with updated units before the next algorithm
 const REFINEMENTS = 10      # halvings of the grid for integrals over bins
 
-"""Local quadratic picture of Q at `q`, in parameters scaled to unit curvature."""
+"""Local quadratic picture of Q at `q`."""
 struct Minimum
     q::Vector{Float64}
     cost::Float64
@@ -18,149 +18,168 @@ struct Minimum
     success::Bool
 end
 
-function _inspect(problem::FitProblem, q::Vector{Float64}, sigma::Vector{Float64})
+function _inspect(problem::FitProblem, q::Vector{Float64}, unit::Vector{Float64})
     k = length(q)
-    lower, upper = problem.parameters.lower[problem.parameters.free], problem.parameters.upper[problem.parameters.free]
-    g, H = _curvatures(problem, q, sigma)
+    steps = _steps(problem, q, unit)
+    g, H = _curvatures(problem, q, steps)
     cost = _objective(problem, q)
     if !(all(isfinite, g) && all(isfinite, H))
         return Minimum(q, cost, falses(k), Inf, trues(k), fill(NaN, k, k), false)
     end
-    active = @. (q <= lower && g > 0) || (q >= upper && g < 0)
+    active = _active(q, g, steps)
     F = findall(!, active)
+    noise = _derivative_noise(problem.autodiff, steps)
+    # A product J'J is exact to rounding. A Hessian also contains the remaining gradient.
+    flat = max(all(term -> term isa Union{GaussianTerm, ErrorsInXTerm, PriorTerm}, problem.terms) ? 1e-13 : 1e-10, noise^2)
     inverse, undetermined = zeros(k, k), falses(k)
-    inverse[F, F], undetermined[F] = _pseudoinverse(H[F, F])
-    rise = dot(g, inverse, g) / 2 / _scale(problem, cost, length(F))
-    # For nearly exact data rounding is larger than TOLERANCE. Differences over 1e-3
-    # standard errors amplify it by about that factor.
-    precision = problem.autodiff isa AutoFiniteDiff ? 1e-10 : 1e-13
-    rounding = precision * maximum(abs.(q) ./ sigma)
-    distance = sqrt(max(rise, 0.0))
+    inverse[F, F], undetermined[F], weakest = _pseudoinverse(H[F, F], flat)
     for j in F
-        undetermined[j] |= !_rises(problem, q, cost, j, sigma[j], lower[j], upper[j])
+        undetermined[j] |= !_rises(problem, q, cost, j, steps)
     end
-    success = !any(undetermined) && distance <= max(TOLERANCE, rounding)
+    scale = _scale(problem, cost, length(F))
+    distance = sqrt(max(dot(g, inverse, g), 0.0) / 2scale)
+    # Rounding limits how well the minimum can be located.
+    success = !any(undetermined) && distance <= max(TOLERANCE, noise / sqrt(weakest))
     return Minimum(q, cost, active, distance, undetermined, inverse, success)
+end
+
+_active(q, g, steps) = @. (q <= steps.lower && g > 0) || (q >= steps.upper && g < 0)
+
+"""
+Inverse of a curvature matrix on the directions with curvature above `flat` times the
+largest, the parameters that take part in the others, and the smallest curvature kept.
+"""
+function _pseudoinverse(M::Matrix{Float64}, flat)
+    s = [M[j, j] > 0 ? inv(sqrt(M[j, j])) : 1.0 for j in axes(M, 1)]
+    E = eigen(Symmetric(s .* M .* s'))
+    good = E.values .> flat * maximum(abs, E.values; init=1.0)
+    V = s .* E.vectors[:, good]
+    return V * Diagonal(inv.(E.values[good])) * V', vec(any(abs.(E.vectors[:, .!good]) .> 1e-6; dims=2)),
+        minimum(E.values[good]; init=1.0)
 end
 
 # One standard error away the cost must have risen by about 1. It does not at a saddle
 # point, or where a parameter runs to infinity and the curvature vanishes.
-function _rises(problem::FitProblem, q, cost, j, sigma, lower, upper)
+function _rises(problem::FitProblem, q, cost, j, steps::Steps)
     scale = _scale(problem, cost, 0)
     return all((-1, 1)) do side
-        lower <= q[j] + side * sigma <= upper || return true
-        return _objective(problem, _shift(q, j => side * sigma)) - cost > 1e-3 * scale
+        moved = q[j] + side * steps.unit[j]
+        steps.lower[j] <= moved <= steps.upper[j] || return true
+        return _objective(problem, _with(q, j => moved)) - cost > 1e-4 * scale
     end
 end
 
-"""Inverse on the directions with positive curvature, and which parameters lie in the others."""
-function _pseudoinverse(M::Matrix{Float64})
-    s = [M[j, j] > 0 ? inv(sqrt(M[j, j])) : 1.0 for j in axes(M, 1)]
-    E = eigen(Symmetric(s .* M .* s'))
-    good = E.values .> FLAT * maximum(abs, E.values; init=1.0)
-    V = s .* E.vectors[:, good]
-    return V * Diagonal(inv.(E.values[good])) * V', vec(any(abs.(E.vectors[:, .!good]) .> 1e-6; dims=2))
-end
-
-"""Factor between Q and -2 log L: 1, or chi2/ndf if the size of the errors is unknown."""
+"""
+Factor between Q and -2 log L: 1, or chi2/ndf if the size of the errors is unknown. For
+nearly exact data it does not fall below errors of 1e-9 of the values, where rounding begins.
+"""
 function _scale(problem::FitProblem, cost, k)
     problem.scale_known && return 1.0
     n = sum(_nobs, problem.terms)
     n > k || return NaN
-    values = sqrt(sum(term -> sum(abs2, _whiten(term.noise, term.y)), problem.terms))
-    return max(cost / (n - k), (10eps() * values)^2)
+    return max(cost / (n - k), 1e-18 * sum(term -> sum(abs2, _whiten(term.noise, term.y)), problem.terms) / n)
+end
+
+function _steps(problem::FitProblem, q::Vector{Float64}, unit::Vector{Float64})
+    scale = problem.scale_known ? 1.0 : _scale(problem, _objective(problem, q), 0)
+    magnitude = max(maximum(abs.(q) ./ unit), maximum(_magnitude, problem.terms) / sqrt(scale))
+    return Steps(unit, isfinite(magnitude) ? magnitude : 1.0, problem.parameters.lower, problem.parameters.upper)
 end
 
 # Standard error of each parameter with the others held: its natural unit. `guess` sets
-# the steps of finite differences, so it must come from an earlier estimate, never from
-# a fitted value that may be close to zero by accident.
+# the steps of differences, so it must come from an earlier estimate, never from a
+# fitted value that may be close to zero by accident.
 function _units(problem::FitProblem, q::Vector{Float64}, guess::Vector{Float64})
+    curvature = _diagonal_curvature(problem, q, _steps(problem, q, guess))
     scale = problem.scale_known ? 1.0 : _scale(problem, _objective(problem, q), 0)
-    curvature = _diagonal_curvature(problem, q, guess)
-    return [isfinite(c) && c > 0 ? sqrt(scale / c) : u for (c, u) in zip(curvature, guess)]
+    return [isfinite(c) && c != 0 ? sqrt(scale / abs(c)) : NaN for c in curvature]
 end
 
+_guess(start) = [v == 0 ? 1.0 : abs(v) for v in start]
+
+# Differences see nothing if the first step is wider than a peak or below rounding. Then
+# other step sizes are tried, alternately smaller and larger.
 function _start_units(problem::FitProblem, start::Vector{Float64})
-    guess = _units(problem, start, [v == 0 ? 1.0 : abs(v) for v in start])
-    return problem.autodiff isa AutoFiniteDiff ? _units(problem, start, guess) : guess
+    guess = _guess(start)
+    unit = _units(problem, start, guess)
+    problem.autodiff isa AutoForwardDiff && return ifelse.(isnan.(unit), guess, unit)
+    for power in (-2, 2, -4, 4, -6, 6, -8, 8, -10, 10, -12, 12, -15, 15)
+        any(isnan, unit) || break
+        trial = _units(problem, start, ifelse.(isnan.(unit), guess .* exp10(power), unit))
+        unit = ifelse.(isnan.(unit), trial, unit)
+    end
+    unseen = isnan.(unit)
+    unit = ifelse.(unseen, guess, unit)
+    for _ in 1:20
+        better = _units(problem, start, unit)
+        better = ifelse.(unseen, guess, ifelse.(isnan.(better), unit ./ 10, better))
+        settled = all(@. unit / 2 < better < 2unit)
+        unit = better
+        settled && break
+    end
+    return unit
 end
 
-function _diagonal_curvature(problem::FitProblem, q, sigma)
-    any(term -> term isa CostTerm, problem.terms) && return diag(_curvatures(problem, q, sigma)[2]) ./ 2
-    return vec(sum(abs2, _stacked_jacobian(problem, q, sigma); dims=1))
+function _diagonal_curvature(problem::FitProblem, q, steps)
+    any(term -> term isa CostTerm, problem.terms) && return diag(_curvatures(problem, q, steps)[2]) ./ 2
+    return vec(sum(abs2, _stacked_jacobian(problem, q, steps); dims=1))
 end
 
 _stacked_residual(problem, q) =
     (p = _expand(problem.parameters, q); reduce(vcat, [_residual(t, _mean(t, p)) for t in problem.terms]))
-function _stacked_jacobian(problem, q, sigma)
+function _stacked_jacobian(problem, q, steps)
     blocks = map(problem.terms) do term
         mean = z -> _mean(term, _expand(problem.parameters, z))
-        _residual_jacobian(term, mean(q), _jacobian(problem.autodiff, mean, q, sigma))
+        _residual_jacobian(term, mean(q), _jacobian(problem.autodiff, mean, q, steps))
     end
     return reduce(vcat, blocks)
 end
 
-# Concrete callables, so that CurveFit.jl is compiled once for all models.
-struct ScaledResidual
-    problem::FitProblem
-    unit::Vector{Float64}
-    size::Float64
-end
-(r::ScaledResidual)(u, _) = _stacked_residual(r.problem, u .* r.unit) ./ r.size
-struct ScaledJacobian
-    problem::FitProblem
-    unit::Vector{Float64}
-    size::Float64
-end
-(J::ScaledJacobian)(u, _) = _stacked_jacobian(J.problem, u .* J.unit, J.unit) .* J.unit' ./ J.size
-
-function _least_squares(problem::FitProblem, q::Vector{Float64}, unit, algorithm, maxiters)
-    size = problem.scale_known ? 1.0 : sqrt(_scale(problem, _objective(problem, q), 0))
-    f = NonlinearFunction{false}(ScaledResidual(problem, unit, size); jac=ScaledJacobian(problem, unit, size))
-    free = problem.parameters.free
-    lower, upper = problem.parameters.lower[free], problem.parameters.upper[free]
-    u = if any(isfinite, lower) || any(isfinite, upper)
-        _run(NonlinearCurveFitProblem(f, q ./ unit, [0.0]; lb=lower ./ unit, ub=upper ./ unit), algorithm, maxiters)
-    else
-        _run(NonlinearCurveFitProblem(f, q ./ unit, [0.0]), algorithm, maxiters)
+"""Least squares by CurveFit.jl, in parameters scaled to unit standard error."""
+function _least_squares(problem::FitProblem, q::Vector{Float64}, unit::Vector{Float64}, algorithm, maxiters)
+    # The annotation gives both closures one concrete type, so that CurveFit.jl is compiled once.
+    size::Float64 = problem.scale_known ? 1.0 : sqrt(_scale(problem, _objective(problem, q), 0))
+    n = sum(_nobs, problem.terms)
+    # CurveFit.jl does not see the bounds. A step across one counts as failed.
+    function residual(u, _)
+        z = u .* unit
+        inside = all(problem.parameters.lower .<= z .<= problem.parameters.upper)
+        return inside ? _stacked_residual(problem, z) ./ size : fill(NaN, n)
     end
-    return clamp.(u .* unit, lower, upper)
+    jacobian(u, _) = _stacked_jacobian(problem, u .* unit, _steps(problem, u .* unit, unit)) .* unit' ./ size
+    f = NonlinearFunction{false}(residual; jac=jacobian)
+    return solve(NonlinearCurveFitProblem(f, q ./ unit, [0.0]), algorithm; maxiters).u .* unit
 end
-
-# Function barrier: with an abstract problem or algorithm type, inference walks through
-# every algorithm of NonlinearSolve.jl and the package image grows a hundredfold.
-_run(problem, algorithm, maxiters) = solve(problem, algorithm; maxiters).u::Vector{Float64}
 
 """Newton's method with adaptive damping; steps stay inside the bounds."""
 function _newton(problem::FitProblem, q::Vector{Float64}, unit, _, maxiters)
-    free = problem.parameters.free
-    lower, upper = problem.parameters.lower[free], problem.parameters.upper[free]
     cost, unit, damping, growth = _objective(problem, q), copy(unit), 1e-3, 2.0
     for _ in 1:maxiters
-        g, H = _curvatures(problem, q, unit)
+        steps = _steps(problem, q, unit)
+        g, H = _curvatures(problem, q, steps)
         all(isfinite, g) && all(isfinite, H) || return q
-        F = findall(j -> !((q[j] <= lower[j] && g[j] > 0) || (q[j] >= upper[j] && g[j] < 0)), eachindex(q))
+        F = findall(!, _active(q, g, steps))
         isempty(F) && return q
-        for j in F
-            H[j, j] > 0 && (unit[j] = sqrt(2 / H[j, j]))
-        end
-        s = unit[F]
+        s = [H[j, j] > 0 ? sqrt(2 / H[j, j]) : unit[j] for j in F]
         scaled = s .* H[F, F] .* s'
         all(isfinite, scaled) || return q
         E = eigen(Symmetric(scaled))
         c = E.vectors' * (s .* g[F])
         while true
             shift = max(damping, damping - 1.001minimum(E.values))
-            step = zeros(length(q))
-            step[F] = -s .* (E.vectors * (c ./ (E.values .+ shift)))
-            trial = clamp.(q .+ step, lower, upper)
+            full = copy(q)
+            full[F] .-= s .* (E.vectors * (c ./ (E.values .+ shift)))
+            trial = clamp.(full, steps.lower, steps.upper)
             step = trial .- q
             predicted = -(dot(g, step) + dot(step, H, step) / 2)
-            predicted <= 16eps() * max(abs(cost), 1.0) && return q
+            negligible = predicted <= 16eps() * max(abs(cost), 1.0)
+            # A step cut off at a bound may point uphill; a shorter one does not.
+            negligible && trial == full && return q
             trial_cost = _objective(problem, trial)
-            ratio = (cost - trial_cost) / predicted
+            ratio = negligible ? -Inf : (cost - trial_cost) / predicted
             if ratio > 1e-4
                 q, cost = trial, trial_cost
+                unit[F] = s .* sqrt(_scale(problem, cost, 0))
                 damping, growth = max(damping * max(0.1, 1 - (2ratio - 1)^3), 1e-14), 2.0
                 break
             end
@@ -171,36 +190,27 @@ function _newton(problem::FitProblem, q::Vector{Float64}, unit, _, maxiters)
     return q
 end
 
+# TrustRegion needs the fewest model calls; LevenbergMarquardt takes over where it stalls.
+# Both are named because compiling the candidates of the default takes minutes.
+const LEAST_SQUARES = ((_least_squares, TrustRegion()), (_least_squares, LevenbergMarquardt()))
+
 function _minimize(problem::FitProblem, start::Vector{Float64}, maxiters)
-    sum_of_squares = all(term -> term isa ResidualTerm, problem.terms)
-    # TrustRegion needs the fewest model calls; LevenbergMarquardt takes over where it stalls.
-    stages = sum_of_squares ? ((_least_squares, TrustRegion()), (_least_squares, LevenbergMarquardt())) :
-             ((_newton, nothing),)
     start_unit = _start_units(problem, start)
-    best = _inspect(problem, start, start_unit)
-    for (step, algorithm) in stages
-        q, unit = start, start_unit
+    best, best_unit = _inspect(problem, start, start_unit), start_unit
+    sum_of_squares = all(term -> term isa ResidualTerm, problem.terms)
+    for (step, algorithm) in (sum_of_squares ? (LEAST_SQUARES..., (_newton, nothing)) : ((_newton, nothing),))
+        q, unit = step === _newton ? (best.q, best_unit) : (start, start_unit)
         for _ in 1:ROUNDS
             q = step(problem, q, unit, algorithm, maxiters)
             all(isfinite, q) && isfinite(_objective(problem, q)) || break
-            unit = _units(problem, q, unit)
-            q = _snap(problem, q, unit)
+            updated = _units(problem, q, unit)
+            unit = ifelse.(isnan.(updated), unit, updated)
             minimum = _inspect(problem, q, unit)
-            (minimum.success || minimum.cost < best.cost) && (best = minimum)
+            (minimum.success || minimum.cost < best.cost) && ((best, best_unit) = (minimum, unit))
             minimum.success && return minimum
         end
     end
     return best
-end
-
-# CurveFit.jl approaches a bound without reaching it. Within 1e-3 standard errors the
-# parameter is on the bound.
-function _snap(problem::FitProblem, q::Vector{Float64}, unit)
-    free = problem.parameters.free
-    lower, upper = problem.parameters.lower[free], problem.parameters.upper[free]
-    snapped = [x - lo <= TOLERANCE * u ? lo : hi - x <= TOLERANCE * u ? hi : x
-               for (x, lo, hi, u) in zip(q, lower, upper, unit)]
-    return isfinite(_objective(problem, snapped)) ? snapped : q
 end
 
 """
@@ -211,18 +221,19 @@ to finish a fit found by another minimizer. Without it, a fit with errors in `x`
 relative errors is preceded by one with constant errors in `y` only.
 
 `result.retcode` is `ReturnCode.Success` only if the result is within 1e-3 standard
-errors of a stationary point of the cost (or within rounding error), and if the data determine every free
-parameter. This is checked separately and does not rely on the solver's own report.
+errors of a stationary point of the cost (or within rounding error), and if the data
+determine every free parameter. This is checked separately and does not rely on the
+solver's own report.
 """
 function solve(problem::FitProblem; start=nothing, maxiters::Integer=500)
     parameters = problem.parameters
     p = start === nothing ? parameters.start : _parameter_values(parameters, start)
-    q = clamp.(p[parameters.free], parameters.lower[parameters.free], parameters.upper[parameters.free])
+    q = clamp.(p[parameters.free], parameters.lower, parameters.upper)
+    start === nothing || _check_start(problem, q)
     if start === nothing && any(term -> term isa Union{ErrorsInXTerm, RelativeNoiseTerm}, problem.terms)
         first = _minimize(_with_terms(problem, map(_simplified, problem.terms)), q, maxiters).q
         isfinite(_objective(problem, first)) && (q = first)
     end
-    start === nothing || _check_start(problem, q)
     minimum = _minimize(problem, q, maxiters)
     for _ in 1:REFINEMENTS
         terms = map(term -> _refine(term, _expand(parameters, minimum.q)), problem.terms)

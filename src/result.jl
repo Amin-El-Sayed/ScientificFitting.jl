@@ -16,7 +16,7 @@ Result of [`fit`](@ref) and [`solve`](@ref). `result[:tau]` is a fitted value an
   - `minus2loglikelihood`: complete `-2 log L` at the minimum.
   - `retcode`: `ReturnCode.Success` or `ReturnCode.Failure`; `message` gives the reason.
 """
-struct FitResult
+struct FitResult <: StatisticalModel
     problem::FitProblem
     params::Any
     values::Vector{Float64}
@@ -98,14 +98,13 @@ function (result::FitResult)(x; dataset::Integer=1)
     term = result.problem.terms[dataset]
     term isa CustomTerm && throw(ArgumentError("a CustomCost has no curve to evaluate"))
     model = term isa PoissonTerm ? term.mean.model : term.model
-    return x isa AbstractVector ? model(result.values, collect(x)) : only(model(result.values, [x]))
+    return x isa AbstractVector ? _evaluate(model, result.values, collect(x)) : only(_evaluate(model, result.values, [x]))
 end
 
 SciMLBase.successful_retcode(result::FitResult) = SciMLBase.successful_retcode(result.retcode)
 
 coef(result::FitResult) = copy(result.values)
 vcov(result::FitResult) = copy(result.covariance)
-stderror(result::FitResult) = [sqrt(max(v, 0.0)) for v in diag(result.covariance)]
 
 """
     fitted(result) -> Vector
@@ -142,7 +141,6 @@ nobs(result::FitResult) = sum(_nobs, result.problem.terms)
 dof(result::FitResult) = nobs(result) - result.ndf + !result.problem.scale_known
 dof_residual(result::FitResult) = result.ndf
 loglikelihood(result::FitResult) = -result.minus2loglikelihood / 2
-aic(result::FitResult) = result.minus2loglikelihood + 2dof(result)
 """Bayesian information criterion. For counts the sample size is the number of events, not of bins."""
 bic(result::FitResult) = result.minus2loglikelihood + dof(result) * log(sum(_nevents, result.problem.terms))
 """AIC with the small-sample correction, which applies only if the size of the errors was estimated."""

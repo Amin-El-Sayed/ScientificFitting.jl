@@ -65,7 +65,7 @@ struct Noise
     scale::Symbol
 end
 
-function Noise(n::Int; sigma, covariance, whitening, absolute::Bool)
+function Noise(n::Int; sigma=nothing, covariance=nothing, whitening=nothing, absolute::Bool=true, name="y")
     scale = absolute ? :absolute : :relative
     if whitening !== nothing
         sigma === nothing && covariance === nothing ||
@@ -74,9 +74,9 @@ function Noise(n::Int; sigma, covariance, whitening, absolute::Bool)
         return Noise(whitening, whitening.logdet_covariance, scale)
     end
     sigma === nothing && covariance === nothing && return Noise(ones(n), 0.0, :unknown)
-    sigma === nothing || (sigma = _sigmas("sigma_y", sigma, n))
+    sigma === nothing || (sigma = _sigmas("the uncertainty of $name", sigma, n))
     covariance === nothing && return Noise(1 ./ sigma, 2sum(log, sigma), scale)
-    C = _covariance("cov_y", covariance, n)
+    C = _covariance("the covariance of $name", covariance, n)
     factor = sigma === nothing ? cholesky(Symmetric(C)) : cholesky(Symmetric(C + Diagonal(sigma .^ 2)))
     return Noise(factor, logdet(factor), scale)
 end
@@ -89,7 +89,7 @@ end
 
 function _covariance(name, covariance, n::Int)
     covariance isa AbstractMatrix ||
-        throw(ArgumentError("$name must be a matrix; for independent errors use sigma_$(last(name))"))
+        throw(ArgumentError("$name must be a matrix; for independent errors use sigma_y or sigma_x"))
     size(covariance) == (n, n) || throw(DimensionMismatch("$name is $(size(covariance)) for $n data points"))
     C = issparse(covariance) ? SparseMatrixCSC{Float64, Int}(covariance) : Matrix{Float64}(covariance)
     all(isfinite, C) || throw(DomainError(covariance, "$name must contain only finite numbers"))

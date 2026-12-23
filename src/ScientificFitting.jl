@@ -23,11 +23,12 @@ using QuadGK: gauss
 using SciMLBase: SciMLBase, NonlinearFunction, ReturnCode
 using SparseArrays
 using SpecialFunctions: loggamma
-import StatsAPI: aic, aicc, bic, coef, dof, dof_residual, fit, fitted, loglikelihood,
-    nobs, residuals, stderror, vcov
+import StatsAPI: aicc, bic, coef, dof, dof_residual, fit, fitted, loglikelihood, nobs,
+    residuals, vcov
+using StatsAPI: StatisticalModel, aic, stderror
 
-include("parameters.jl")
 include("noise.jl")
+include("parameters.jl")
 include("data.jl")
 include("derivatives.jl")
 include("terms.jl")

@@ -61,6 +61,41 @@ end
         XYData(x, @.(3 * exp(-0.5x)); sigma_y=0.01); maxiters=1, autodiff))
 end
 
+@testset "awkward scales and bounds, $(nameof(typeof(autodiff)))" for autodiff in MODES
+    # A spectral line: narrow compared with its position.
+    peak(p, x) = @. p.h * exp(-((x - p.x0) / p.w)^2 / 2) + p.b
+    x = collect(range(655.5, 657; length=60))
+    truth = (h=5.0, x0=656.28, w=0.05, b=1.0)
+    result = fit(peak, (h=4.0, x0=656.31, w=0.065, b=0.5), XYData(x, peak(truth, x); sigma_y=0.05); autodiff)
+    @test converged(result)
+    @test coef(result) ≈ collect(truth) rtol = 1e-8
+
+    # A parabola over calendar years, against the same fit in centered x.
+    year = big.(2000.0:2020)
+    y = @. 3 + 0.2 * (year - 2010) + 0.1 * sin(7year)
+    A = [ones(21) year year .^ 2]
+    exact = sqrt.(diag(inv(A'A))) .* 0.1
+    result = fit((p, x) -> @.(p[1] + p[2] * x + p[3] * x^2), [0.0, 0.0, 0.0], XYData(Float64.(year), Float64.(y); sigma_y=0.1); autodiff)
+    @test converged(result)
+    @test stderror(result) ≈ exact rtol = 5e-3
+
+    # The model exists only inside the bounds, and the minimum lies on the edge.
+    t = collect(1.0:20)
+    law(p, x) = @. p.a * (1 - x / p.c)^1.5
+    result = fit(law, (a=1.5, c=25.0), XYData(t, law((a=2.0, c=20.0), t); sigma_y=0.01); bounds=(c=(20, Inf),), autodiff)
+    @test converged(result)
+    @test coef(result) ≈ [2, 20]
+
+    # Bounds on a likelihood fit, near, far, and extremely far.
+    events = quantile.(Normal(5, 2), ((1:400) .- 0.5) ./ 400)
+    for sigma in (0.5, 1.0, 3.0, 6.0), upper in (100.0, 1e15, Inf)
+        result = fit((p, x) -> (@. exp(-((x - p.mu) / p.s)^2 / 2) / (p.s * sqrt(2π))), (mu=4.0, s=sigma), EventData(events);
+            bounds=(s=(0, upper),), autodiff)
+        @test converged(result)
+        @test coef(result) ≈ [mean(events), std(events; corrected=false)] rtol = 1e-6
+    end
+end
+
 @testset "models that differentiate internally" begin
     x = collect(0.0:0.5:5.0)
     slope(p, t) = ForwardDiff.derivative(s -> p.a * exp(-s / p.tau), t)

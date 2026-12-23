@@ -24,23 +24,20 @@ on which the fitted value lies.
 struct Prior
     keys::Vector{ParameterKey}
     mean::Vector{Float64}
-    minus::Vector{Float64}
-    plus::Vector{Float64}
-    covariance::Union{Nothing, Matrix{Float64}}
+    below::Noise                  # applies to values below the mean
+    above::Noise
 end
 
 Prior(key::ParameterKey, mean::Real, sigma::Real) = Prior(key, mean, (sigma, sigma))
 function Prior(key::ParameterKey, mean::Real, (minus, plus)::Tuple{Real, Real})
-    all(s -> isfinite(s) && s > 0, (minus, plus)) ||
-        throw(DomainError((minus, plus), "the uncertainty of a prior must be finite and positive"))
-    return Prior(ParameterKey[key], _float_vector("mean", mean), [minus], [plus], nothing)
+    below, above = (Noise(1; sigma, name="the prior") for sigma in (minus, plus))
+    return Prior(ParameterKey[key], _float_vector("mean", mean), below, above)
 end
 function Prior(keys, means::AbstractVector, covariance::AbstractMatrix)
-    k = length(keys)
-    size(covariance) == (k, k) && length(means) == k ||
-        throw(DimensionMismatch("a prior on $k parameters needs $k means and a $k×$k covariance matrix"))
-    return Prior(collect(ParameterKey, keys), _float_vector("means", means), Float64[], Float64[],
-        Matrix{Float64}(covariance))
+    length(keys) == length(means) ||
+        throw(DimensionMismatch("$(length(means)) means for $(length(keys)) parameters"))
+    noise = Noise(length(keys); covariance, name="the prior")
+    return Prior(collect(ParameterKey, keys), _float_vector("means", means), noise, noise)
 end
 
 # Gives the model its parameters in the form of `p0`.
@@ -54,9 +51,9 @@ struct Parameters
     names::Vector{Symbol}
     shape::Any
     start::Vector{Float64}
-    lower::Vector{Float64}
-    upper::Vector{Float64}
     free::Vector{Int}
+    lower::Vector{Float64}        # bounds of the free parameters
+    upper::Vector{Float64}
 end
 
 _names_and_shape(p0::NamedTuple) = collect(Symbol, keys(p0)), AsNamedTuple{keys(p0)}()
@@ -75,7 +72,7 @@ function Parameters(p0, bounds, fixed)
     shape_ok || throw(ArgumentError(
         "bounds must look like (tau=(0, Inf),), with the comma at the end, or [2 => (0, Inf)] for a vector p0"))
     for (key, limits) in entries
-        i = _index(names, key)
+        i = _index(names, shape, key)
         lo, hi = Float64.(limits)
         lo < hi || throw(DomainError(limits, "the lower bound of $(names[i]) must be below the upper bound"))
         lo <= start[i] <= hi || throw(DomainError(start[i], "p0 for $(names[i]) lies outside its bounds $limits"))
@@ -84,9 +81,17 @@ function Parameters(p0, bounds, fixed)
     keys_held = fixed isa ParameterKey ? (fixed,) : fixed
     keys_held isa Union{Tuple, AbstractVector} && all(key -> key isa ParameterKey && !(key isa Bool), keys_held) ||
         throw(ArgumentError("fixed takes parameter names, for example fixed=(:tau,); the value is the one in p0"))
-    held = [_index(names, key) for key in keys_held]
-    return Parameters(names, shape, start, lower, upper, setdiff(eachindex(start), held))
+    held = [_index(names, shape, key) for key in keys_held]
+    free = setdiff(eachindex(start), held)
+    return Parameters(names, shape, start, free, lower[free], upper[free])
 end
+
+# Names for a NamedTuple p0, indices for a vector. A mix could silently mean another parameter.
+_index(names, ::AsNamedTuple, key::Symbol) = _index(names, key)
+_index(names, ::AsVector, key::Integer) = _index(names, key)
+_index(names, shape, key) = throw(ArgumentError(shape isa AsVector ?
+    "p0 is a vector, so parameters are given by index, not by $(repr(key))" :
+    "p0 has names, so parameters are given by name, not by $(repr(key))"))
 
 _is_bound(entry) = entry isa Pair && first(entry) isa ParameterKey &&
     last(entry) isa Union{Tuple, AbstractVector} && length(last(entry)) == 2 && all(v -> v isa Real, last(entry))
