@@ -5,13 +5,9 @@
 .julia/
 /Manifest.toml
 
-# Generated example and demo output
-/output/
-/examples/output/
+# Documentation
 /docs/build/
 /docs/Manifest.toml
-/benchmarks/output/
-/benchmarks/Manifest.toml
 
 # Python wrapper development
 __pycache__/
@@ -25,3 +21,6 @@ __pycache__/
 /*.png
 /*.svg
 
+# Lean
+/proofs/.lake/
+/proofs/lake-manifest.json

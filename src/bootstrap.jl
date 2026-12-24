@@ -1,189 +1,156 @@
-
-"""
-    BootstrapSamples
-
-Parameter vectors returned by [`parametric_bootstrap`](@ref). `params` has one
-row per successful refit and one column per parameter in `p0` order; fixed
-parameters keep their fixed value in every row. `n_requested` is the number of
-simulated data sets and `n_failed` the number of refits that failed or did not
-converge. Failed refits are not part of `params`, so
-`size(params, 1) == n_requested - n_failed`.
-"""
-struct BootstrapSamples
-    params::Matrix{Float64}
-    n_requested::Int
-    n_failed::Int
+struct BootstrapResult
+    result::FitResult
+    samples::Matrix{Float64}      # (free parameter, sample)
+    scales::Vector{Float64}       # estimated size of the errors of each sample, 1 if known
+    failed::Int
 end
 
-const _BOOTSTRAP_SUPPORTED_CASES =
-    "Supported are Gaussian fits with sigma_y, cov_y, or no observation uncertainty and " *
-    "without x uncertainty, error components, or WhiteningOperator; fit_poisson_model, " *
-    "fit_histogram_model, and fit_histogram_density; and a LikelihoodFitProblem constructed " *
-    "with bootstrap_resampler."
+"""
+    parametric_bootstrap(result; samples=1000, rng=Random.default_rng())
 
-_bootstrap_unsupported(reason::AbstractString) = ArgumentError(
-    "parametric resampling is not defined for $reason. " * _BOOTSTRAP_SUPPORTED_CASES)
+Simulate the experiment `samples` times with the fitted parameters as truth, fit
+each simulated data set, and return the fitted parameters. `confint` of the result
+gives intervals that do not rely on the shape of the likelihood; `samples` has one
+column per successful fit and one row per free parameter, `failed` counts the others.
 
-_covariance_root(factor::Cholesky) = factor.L
-
-# CHOLMOD factorizes P*C*P' = L*L' with a fill-reducing permutation P, so the
-# root of C itself is P'*L: the rows of L returned to the original order.
-_covariance_root(factor::SparseArrays.CHOLMOD.Factor) = sparse(factor.L)[invperm(factor.p), :]
-
-function _bootstrap_resampler(result::FitResult)
-    problem = result.problem
-    reason = problem.whitening !== nothing ?
-        "a WhiteningOperator, which does not expose a covariance root to simulate noise" :
-        has_x_uncertainty(problem) ?
-        "x uncertainties: resampling the latent true x values is a separate model" :
-        any(component -> component.active, problem.error_components) ?
-        "error components, whose covariance may depend on the observed y or on the model" : nothing
-    reason === nothing || throw(_bootstrap_unsupported(reason))
-
-    base_root = if problem.sigma_y !== nothing
-        Diagonal(problem.sigma_y)
-    elseif problem.cov_y !== nothing
-        _covariance_root(_stable_cholesky(problem.cov_y))
-    else
-        I
+All data are simulated with their stated errors, including values from priors. This
+is not possible for a [`CustomCost`](@ref), for [`EventData`](@ref) without a domain, and
+for a prior with different uncertainties on the two sides.
+"""
+function parametric_bootstrap(result::FitResult; samples::Integer=1000, rng::AbstractRNG=default_rng())
+    _require_success(result)
+    samples >= 2 || throw(DomainError(samples, "samples must be at least 2"))
+    problem, best = result.problem, result.minimum
+    simulate = [_simulator(term, result.values, result.scale) for term in problem.terms]
+    fits = map(1:samples) do _
+        simulated = _with_terms(problem, Term[draw(rng) for draw in simulate])
+        isfinite(_objective(simulated, best.q)) || return nothing
+        minimum = _minimize(simulated, best.q, 500, best.unit; near=true)
+        minimum.success || return nothing
+        return minimum.q, _scale(simulated, minimum.cost, length(best.q) - count(minimum.active))
     end
-    # Resample with the observation model the fit actually reports, so all
-    # three interval methods share one scale: RSS/n for unweighted
-    # gaussian_likelihood fits, the chi2/ndf factor of param_covariance
-    # otherwise (1 under :never).
-    scale = if _is_unweighted(problem) && result.stats.cost == :gaussian_likelihood
-        # The profiled-sigma likelihood of an unweighted fit (its information
-        # criteria section) estimates sigma^2 = RSS/n; the reported curvature
-        # lives on that scale, so the resampled noise must too.
-        rss = result.stats.chi2
-        isfinite(rss) && rss > 0 || throw(_bootstrap_unsupported(
-            "an unweighted likelihood fit whose residual sum of squares is " *
-            "not positive (RSS = $rss)"))
-        rss / length(problem.y)
-    else
-        if result.stats.cost == :chi2 &&
-                _should_scale_covariance(problem, result.options.scale_covariance) &&
-                !(result.stats.ndf > 0 && isfinite(result.stats.chi2) && result.stats.chi2 > 0)
-            throw(_bootstrap_unsupported(
-                "a fit whose residual scale sqrt(chi2/ndf) is required but undefined " *
-                "(chi2 = $(result.stats.chi2), ndf = $(result.stats.ndf))"))
-        end
-        _covariance_scale(result)
-    end
-    root = sqrt(scale) * base_root
-    n = length(problem.y)
-    return (rng, p) -> _with_data(problem, _model_values(problem, p) .+ root * randn(rng, n), p)
+    good = filter(!isnothing, fits)
+    isempty(good) && error("none of the simulated data sets could be fitted")
+    return BootstrapResult(result, reduce(hcat, first.(good)), last.(good), samples - length(good))
 end
-
-function _bootstrap_resampler(result::LikelihoodFitResult)
-    resampler = result.problem.bootstrap_resampler
-    resampler === nothing && throw(_bootstrap_unsupported(
-        "an objective without bootstrap_resampler, which does not define how to simulate its data"))
-    return resampler
-end
-
-_refit(result::FitResult, problem::FitProblem) = fit(
-    problem;
-    cost=result.options.cost,
-    maxiters=result.options.maxiters,
-    tol=result.options.tol,
-    scale_covariance=result.options.scale_covariance,
-    solver=result.options.solver,
-)
-
-_refit(result::LikelihoodFitResult, problem::LikelihoodFitProblem) = fit(
-    problem;
-    maxiters=result.options.maxiters,
-    tol=result.options.tol,
-    parameter_covariance=result.options.parameter_covariance,
-    solver=result.options.solver,
-)
 
 """
-    parametric_bootstrap(result; nsamples=999, rng=Random.default_rng())
-        -> BootstrapSamples
+    confint(bootstrap; level=0.95)
+    confint(bootstrap, name; level=0.95)
 
-Simulate `nsamples` data sets from the fitted model at `p̂ = result.params`,
-refit each one with the options of the original fit starting at `p̂`, and
-collect the fitted parameter vectors in a [`BootstrapSamples`](@ref). Only the
-observations are simulated; the model, uncertainties, bounds, constraints,
-fixed parameters, and inputs such as `total_count` of `fit_histogram_density`
-keep their values from `result.problem`. `multistart` and `initial_guesses` of
-the original fit are not used: every refit has the single start `p̂`.
+Intervals from a [`parametric_bootstrap`](@ref): quantiles of the simulated fits. If the
+size of the errors was estimated, the deviation of each simulated fit is first scaled to
+the size estimated from the data, which makes the interval exact for linear models.
 
-Simulated data by problem type:
-- Gaussian `FitProblem` with a static observation covariance from `sigma_y`
-  or `cov_y`: `y* = model(x, p̂) + L*z` with independent standard normal `z`,
-  where `L = Diagonal(sigma_y)` or the Cholesky factor of `cov_y`, multiplied
-  by the square root of the same `chi2/ndf` factor that scales
-  `param_covariance` ([Covariance Scaling](@ref)). An unweighted fit with
-  `cost=:gaussian_likelihood` resamples at the profiled variance `RSS/n`
-  regardless of `scale_covariance`; an unweighted `:chi2` fit resamples at
-  the `chi2/ndf`-scaled standard deviation, where `scale_covariance=:never`
-  keeps the stated `sigma = 1`. When the `chi2/ndf` factor is required but
-  undefined (`ndf <= 0`, or `chi2` not finite and positive), the call raises
-  `ArgumentError`.
-- [`fit_poisson_model`](@ref), [`fit_histogram_model`](@ref), and
-  [`fit_histogram_density`](@ref): independent counts `n*_i ~ Poisson(mu_i(p̂))`
-  per observation or bin, with `mu_i` computed exactly as in the objective.
-- A `LikelihoodFitProblem` constructed with `bootstrap_resampler`.
-
-Every other problem raises `ArgumentError`: x uncertainties (resampling the
-latent true x values is a separate model), error components, a
-`WhiteningOperator`, parameter priors and parameter constraints (their
-auxiliary measurements would stay fixed while the data vary, which narrows the
-distribution), and objectives without a resampler such as `fit_custom` or the
-unbinned fits.
-
-A refit that throws or returns `converged == false` is dropped and counted in
-`n_failed`. As soon as more than 10% of the `nsamples` refits have failed, an
-`ErrorException` reports the counts instead of returning a distribution biased
-toward data sets that are easy to fit. `nsamples < 1` raises `DomainError`. The
-samples are reproducible for a given state of `rng`.
+The simulation takes the fitted values as the truth. If a parameter was fitted to its
+bound, for example a count rate of zero, that gives no limit; use `confint(result)`.
 """
-function parametric_bootstrap(
-    result::Union{FitResult, LikelihoodFitResult};
-    nsamples::Integer=999,
-    rng::AbstractRNG=Random.default_rng(),
-)
-    nsamples >= 1 || throw(DomainError(nsamples, "nsamples must be >= 1"))
-    problem = result.problem
-    isempty(problem.parameter_priors) && isempty(problem.parameter_constraints) ||
-        throw(_bootstrap_unsupported("parameter priors or parameter constraints, whose " *
-            "auxiliary measurements would stay fixed while the data vary"))
-    resample = _bootstrap_resampler(result)
+function confint(bootstrap::BootstrapResult; level::Real=0.95)
+    return _each_parameter(j -> _confint(bootstrap, j, level), bootstrap.result.problem.parameters)
+end
+confint(bootstrap::BootstrapResult, name::ParameterKey; level::Real=0.95) =
+    _confint(bootstrap, _free_index(bootstrap.result, name), level)
 
-    phat = result.params
-    params = Matrix{Float64}(undef, nsamples, length(phat))
-    kept = 0
-    n_failed = 0
-    for _ in 1:nsamples
-        resampled = resample(rng, phat)
-        refit = try
-            _refit(result, resampled)
-        catch err
-            err isa InterruptException && rethrow()
-            err
-        end
-        if refit isa Exception || !refit.converged
-            n_failed += 1
-            10 * n_failed > nsamples && throw(ErrorException(
-                "at least $n_failed of $nsamples bootstrap refits failed or did not converge, " *
-                "more than the allowed 10%; the remaining samples would favor data sets that " *
-                "are easy to fit. Last failure: " *
-                _bootstrap_failure_text(refit)))
-        else
-            kept += 1
-            params[kept, :] .= refit.params
-        end
-    end
-    return BootstrapSamples(params[1:kept, :], nsamples, n_failed)
+function _confint(bootstrap::BootstrapResult, j, level)
+    0 < level < 1 || throw(DomainError(level, "level must lie between 0 and 1"))
+    (; result, samples, scales, failed) = bootstrap
+    failed > 0.05size(samples, 2) &&
+        @warn "$failed simulated fits failed; intervals from the remaining $(size(samples, 2)) may be too narrow"
+    result.minimum.active[j] &&
+        @warn "the parameter was fitted to its bound, so the bootstrap gives no limit; use confint(result)"
+    (; lower, upper) = result.problem.parameters
+    best = result.minimum.q[j]
+    values = @. clamp(best + (samples[j, :] - best) * sqrt(result.scale / scales), lower[j], upper[j])
+    return Tuple(quantile(values, [(1 - level) / 2, (1 + level) / 2]))
 end
 
-# Failure summaries must stay readable: a solver DomainError can carry whole
-# dual-number vectors through showerror.
-function _bootstrap_failure_text(refit)
-    text = refit isa Exception ? sprint(showerror, refit) : refit.message
-    line = first(split(text, '\n'))
-    return length(line) > 200 ? first(line, 200) * "…" : line
+# `_simulator(term, p, scale)` returns a function that draws the same kind of term with new data.
+_simulator(term::Term, p, scale) = throw(ArgumentError(
+    "a bootstrap needs a description of how the data arise; it is not possible for a CustomCost or for EventData without a domain"))
+
+function _simulator(term::GaussianTerm, p, scale)
+    mean, draw = _mean(term, p), _noise_simulator(term.noise, length(term.y), scale)
+    return rng -> GaussianTerm(term.model, term.x, mean .+ draw(rng), term.noise)
+end
+
+# The true x are estimated by moving each measured point towards the curve.
+function _simulator(term::ErrorsInXTerm, p, scale)
+    m = _mean(term, p)
+    _, slope = _split(term, m)
+    pull = _factor(term, slope)' \ _residual(term, m)
+    x = term.x .+ _times(term.variance_x, slope .* pull)
+    y = term.model(p, x)
+    n = length(y)
+    draw_y, draw_x = _noise_simulator(term.noise, n, scale), _noise_simulator(_noise(term.variance_x), n, scale)
+    return rng -> ErrorsInXTerm(term.model, x .+ draw_x(rng), y .+ draw_y(rng), term.noise,
+        term.variance_y, term.variance_x, term.autodiff)
+end
+_noise(v::Vector) = Noise(1 ./ sqrt.(v), sum(log, v), :absolute)
+_noise(V::Matrix) = Noise(cholesky(Symmetric(V)), 0.0, :absolute)
+
+function _simulator(term::RelativeNoiseTerm, p, scale)
+    f, vy, v = _values_and_variances(term, p)
+    x = term.x
+    if term.variance_x !== nothing
+        _, slope = _values_and_slopes(term.autodiff, z -> term.model(p, z), x, sqrt.(term.variance_x))
+        x = @. x + term.variance_x * slope * (term.y - f) / v
+        f = term.model(p, x)
+        vy = @. term.variance_y + (term.relative * f)^2
+    end
+    n = length(f)
+    return function (rng)
+        measured_x = term.variance_x === nothing ? x : x .+ sqrt.(term.variance_x) .* randn(rng, n)
+        return RelativeNoiseTerm(term.model, measured_x, f .+ sqrt.(vy) .* randn(rng, n), term.variance_y,
+            term.relative, term.variance_x, term.autodiff)
+    end
+end
+
+function _simulator(term::PoissonTerm, p, scale)
+    mean = _mean(term, p)
+    return rng -> PoissonTerm(term.mean, [m > 0 ? Float64(rand(rng, Poisson(m))) : 0.0 for m in mean])
+end
+
+# A prior is an earlier measurement, which would also come out differently.
+function _simulator(term::PriorTerm, p, scale)
+    (; keys, below, above) = term.prior
+    value = p[term.indices]
+    # Quantiles of the simulated fits would give the mirrored interval.
+    below.logdet == above.logdet || throw(ArgumentError(
+        "a bootstrap is not possible with an asymmetric prior; use confint(result)"))
+    draw = _noise_simulator(below, length(value), 1.0)
+    return rng -> PriorTerm(term.indices, Prior(keys, value .+ draw(rng), below, above))
+end
+
+# Events follow the density by inverting its integral, tabulated on a fine grid.
+function _simulator(term::EventTerm, p, scale)
+    term.total === nothing && return invoke(_simulator, Tuple{Term, Any, Any}, term, p, scale)
+    edges = term.total.edges
+    grid = sort!(unique([(edges[1:(end - 1)] .+ diff(edges) .* (0:31)' ./ 32)[:]; edges[end]]))
+    density = term.model(p, (grid[1:(end - 1)] .+ grid[2:end]) ./ 2)
+    cumulative = [0.0; cumsum(density .* diff(grid))]
+    expected = only(term.total(p))
+    return function (rng)
+        events = map(1:rand(rng, Poisson(expected))) do _
+            u = rand(rng) * cumulative[end]
+            i = clamp(searchsortedlast(cumulative, u), 1, length(density))
+            grid[i] + (u - cumulative[i]) / density[i]
+        end
+        return EventTerm(term.model, events, term.total)
+    end
+end
+
+"""Function that draws `n` errors with the covariance of `noise`, times `scale`."""
+function _noise_simulator(noise::Noise, n, scale)
+    color = _coloring(noise.whitener, n)
+    return rng -> sqrt(scale) .* color(randn(rng, n))
+end
+_coloring(weights::Vector{Float64}, n) = z -> z ./ weights
+_coloring(factor::Cholesky, n) = z -> factor.L * z
+function _coloring(factor::SparseArrays.CHOLMOD.Factor, n)
+    L, order = sparse(factor.L), invperm(factor.p)
+    return z -> (L * z)[order]
+end
+function _coloring(operator::WhiteningOperator, n)
+    W = lu(_whiten(operator, Matrix(1.0I, n, n)))
+    return z -> W \ z
 end

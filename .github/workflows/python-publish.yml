@@ -39,23 +39,16 @@ jobs:
           python -m pip install build twine
           python -m build python --outdir dist
           python -m twine check --strict dist/*
-      - name: Check installed wheel against the registered Julia core
+      - name: Test the wheel with the registered Julia package
         run: |
-          # A fresh environment must not inherit the CI development override.
-          python -m venv "$RUNNER_TEMP/release-check"
-          "$RUNNER_TEMP/release-check/bin/python" -m pip install dist/*.whl
-          JULIA_DEPOT_PATH="$RUNNER_TEMP/release-julia-depot" \
-          PYTHON_JULIAPKG_PROJECT="$RUNNER_TEMP/release-julia-project" \
-          "$RUNNER_TEMP/release-check/bin/python" python/tests/check_install.py --output registry-install.json
+          python -m pip install "$(ls dist/*.whl)[test]"
+          python -m pytest python/tests -q
+        env:
+          MPLBACKEND: Agg
       - uses: actions/upload-artifact@v4
         with:
           name: python-distributions
           path: dist/*
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: python-registry-install-check
-          path: registry-install.json
           if-no-files-found: error
 
   publish:
