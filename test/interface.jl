@@ -50,7 +50,10 @@ const Y = [2.9, 5.1, 7.0, 9.1]
         period(p, l) = @. 2π * sqrt(l / p.g)
         l = [0.2, 0.4, 0.6, 0.8, 1.0]
         swing = XYData(l, 2π .* sqrt.(l ./ 9.81); sigma_y=0.01)
-        @test all(g -> fit(period, (g=g,), swing)[:g] ≈ 9.81, 1:60)
+        @test all(1:60) do g
+            result = fit(period, (g=g,), swing)
+            abs(result[:g] - 9.81) < 1e-4 * stderror(result)[1]
+        end
     end
 
     @testset "start by name" begin

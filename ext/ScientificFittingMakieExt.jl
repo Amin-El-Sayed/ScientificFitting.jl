@@ -3,8 +3,7 @@ module ScientificFittingMakieExt
 using Makie
 using Printf: Printf
 using ScientificFitting
-using ScientificFitting: FitResult, OKABE_ITO, PlotData, SciMLBase, _digits, _free_index, _plain, _plot_style,
-    _round, _symbol_parts, _threshold
+using ScientificFitting: FitResult, OKABE_ITO, PlotData, SciMLBase, _free_index, _minus, _panel, _plain, _plot_style, _symbol_parts
 import ScientificFitting: plot_fit, plot_fit!, plot_profile, plot_theme
 
 # Makie counts in units of 0.75 pt.
@@ -38,15 +37,8 @@ end
 
 # ---- numbers and labels
 
-_minus(text) = replace(text, "-" => "−")
 _power(n) = rich("10", superscript(_minus(string(n))))
 _name(name) = ((base, sub) = _symbol_parts(name); isempty(sub) ? rich(base) : rich(base, subscript(sub)))
-
-function _value(value, error)
-    isfinite(error) && error > 0 || return rich(_minus(_plain(value)))
-    (v, e), n = _digits(value, error)
-    return n == 0 ? rich(_minus("$v ± $e")) : rich(_minus("($v ± $e) × "), _power(n))
-end
 
 """Power of ten taken out of the ticks between `lo` and `hi`; 0 if the plain numbers are short."""
 function _exponent(lo, hi)
@@ -155,9 +147,9 @@ function _draw_fit(position, result, canvas; dataset=eachindex(result.problem.da
     nx, ny = xscale === identity ? _exponent(x_limits...) : 0, yscale === identity ? _exponent(y_limits...) : 0
 
     grid = GridLayout(position)
-    rows = panel ? _panel_rows(result) : []
-    # The parameters stand beside the plot if it keeps at least 60 % of the width.
-    beside = !isempty(rows) && _text_width(rows, text) + 2text <= 0.4canvas.width
+    rows = panel ? _panel_row.(_panel(result)) : []
+    # The parameters stand beside the plot if enough width remains for the legend, and below it otherwise.
+    beside = !isempty(rows) && canvas.width - _text_width(rows, text) - 8text >= 24text
     axis_width = canvas.width - (beside ? _text_width(rows, text) + 2text : 0.0) - 6text
     height = canvas.height === nothing ? nothing : style.aspect * axis_width
     xticks = _scale_ticks(:x, xscale, x_limits, _horizontal_ticks(x_limits, nx, axis_width, text), nx)
@@ -193,7 +185,7 @@ function _draw_fit(position, result, canvas; dataset=eachindex(result.problem.da
     pull_axis = nothing
     if pulls
         largest = maximum(d -> d.pulls === nothing ? 0.0 : maximum(abs, filter(isfinite, d.pulls); init=0.0), data)
-        range = max(2.5, 1.15largest)
+        range = max(3.0, 1.25largest)
         step = range < 5.5 ? 2 : range < 12 ? 5 : 10 * ceil(Int, range / 30)
         pull_axis = Axis(grid[3, 1]; xscale, height=height === nothing ? nothing : 0.27height, xlabel=x_text, ylabel="Pull",
             yticks=([-step, 0, step], _minus.(string.([-step, 0, step]))), xticks...)
@@ -242,23 +234,10 @@ function _banks(labels, text, width)
     return clamp(ceil(Int, needed / width), 1, length(labels))
 end
 
-function _panel_rows(result::FitResult)
-    parameters, sigma, ok = result.problem.parameters, stderror(result), SciMLBase.successful_retcode(result)
-    rows = Any[map(eachindex(parameters.names)) do i
-        j = findfirst(==(i), parameters.free)
-        note = j === nothing ? " (held)" : ok && result.minimum.active[j] ? " (at bound)" : ""
-        rich(_name(parameters.names[i]), " = ", _value(result.values[i], ok ? sigma[i] : NaN), note)
-    end...]
-    (; chi2, ndf, pvalue, scale) = result
-    if !ok
-        push!(rows, rich("The fit failed"; color=OKABE_ITO.vermillion))
-    elseif isfinite(chi2) && result.problem.scale_known
-        push!(rows, rich("χ²/ndf = $(round(chi2; digits=1))/$ndf"))
-        isfinite(pvalue) && push!(rows, rich(pvalue < 1e-3 ? "p < 0.001" : "p = $(_round(pvalue))"))
-    elseif isfinite(chi2)
-        push!(rows, rich("scatter = ", _minus(_round(sqrt(scale))), ", ndf = $ndf"))
-    end
-    return rows
+function _panel_row((; base, sub, text, power, note))
+    value = power == 0 ? rich(text) : rich("(", text, ") × ", _power(power))
+    isempty(base) || return rich(rich(base, subscript(sub)), " = ", value, note)
+    return text == "The fit failed" ? rich(text; color=OKABE_ITO.vermillion) : value
 end
 
 # Sub- and superscripts are measured at full size, so this is an upper limit.

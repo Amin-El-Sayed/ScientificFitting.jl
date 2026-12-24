@@ -17,6 +17,7 @@ using Distributions: Chisq, FDist, Poisson, ccdf
 using ForwardDiff: ForwardDiff
 using LinearAlgebra
 using LogExpFunctions: log1pmx, xlogy
+using NonlinearSolveBase: AbsNormSafeBestTerminationMode
 using NonlinearSolveFirstOrder: LevenbergMarquardt, TrustRegion
 using Printf: Printf
 using PrecompileTools: @compile_workload, @setup_workload

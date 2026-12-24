@@ -14,4 +14,5 @@ juliapkg.add(
     path=str(Path(__file__).resolve().parents[1]),
     dev=True,
 )
-juliapkg.resolve()
+# Also when only the dependencies of this checkout have changed.
+juliapkg.resolve(force=True)

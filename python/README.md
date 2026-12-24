@@ -1,56 +1,54 @@
-# ScientificFitting for Python
+# scientificfitting
 
-Fit NumPy models to measurement data with Gaussian errors, Poisson counts, or
-your own likelihood. Bounds, shared parameters, profiles, and diagnostic
-reports use the same numerical core as ScientificFitting.jl. Optional plots
-are ordinary, editable Matplotlib figures, not Julia/Makie objects.
+Fit curves to measured data and quote reliable uncertainties. This is the Python interface to
+[ScientificFitting.jl](https://github.com/Amin-El-Sayed/ScientificFitting.jl); all calculations
+are done there.
 
-## Installation
-
-In a Python 3.10+ environment:
-
-```sh
-python -m pip install 'scientificfitting[plot]'
+```bash
+pip install "scientificfitting[plot]"
 ```
 
-JuliaCall installs a compatible Julia runtime and dependencies automatically.
-First use requires internet access and compilation; subsequent fits reuse
-that installation. The wheel is small, but Julia and its dependencies are
-separate downloads and take additional disk space. No manual Julia setup
-is required. Matplotlib and SciPy are optional (`plot` and `sparse` extras).
+Julia is found or installed automatically. The first fit after the installation takes a few
+minutes, because the Julia packages are downloaded and compiled once.
 
 ```python
 import numpy as np
-from scientificfitting import fit_model, plot_fit
+import scientificfitting as sf
 
-def line(x, slope, offset):
-    return slope * x + offset
+t = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+u = np.array([5.52, 3.61, 2.39, 1.55, 1.28, 0.96, 0.71])
 
-x = np.array([0., 1., 2., 3.])
-y = np.array([0.1, 1.2, 1.9, 3.2])
-fit = fit_model(line, x, y, p0={"slope": 1., "offset": 0.}, sigma_y=0.2)
-print(fit.report())
-fig, ax = plot_fit(fit, xlabel="x / mm", ylabel="U / V")
-ax.axvline(1.5, color="black", linestyle="--")
-fig.savefig("calibration.pdf")
+def decay(t, A, tau, b):
+    return A * np.exp(-t / tau) + b
+
+result = sf.fit(decay, {"A": 5.0, "tau": 2.0, "b": 0.0}, sf.XYData(t, u, sigma_y=0.08))
+print(result)
 ```
 
-Measurement errors are inputs. Reported parameter errors are local covariance
-approximations; profiles help examine asymmetry and non-quadratic behavior.
-This is likelihood optimization, not posterior sampling. Python callbacks
-use finite derivatives or supplied analytic Jacobians, not Julia dual numbers.
-
-See the [Python guide](https://amin-el-sayed.github.io/ScientificFitting.jl/python.html)
-for likelihoods, covariance, diagnostics, and native Matplotlib composition.
-[Bug reports and scientific use cases](https://github.com/Amin-El-Sayed/ScientificFitting.jl/issues)
-are welcome. MIT licensed, copyright Amin El Sayed.
-
-## Development
-
-To use a source checkout instead of the registered Julia core:
-
-```sh
-python -m pip install -e './python[plot,test]'
-python python/develop.py
-python -m pytest python/tests
+```text
+Fit converged
+  A   = 5.05 ± 0.11
+  tau = 2.05 ± 0.12
+  b   = 0.482 ± 0.099
+  chi2/ndf = 3.239/4, p = 0.52
 ```
+
+| | |
+|---|---|
+| `result["tau"]`, `result.errors["tau"]` | value and standard error |
+| `result.confint("tau")` | 95 % interval from the profile likelihood |
+| `result(x)`, `result.predict(x, interval="confidence")` | fitted curve and its band |
+| `result.chi2`, `result.ndf`, `result.pvalue` | goodness of fit |
+| `result.diagnose()`, `result.report()` | check of the residuals, full text report |
+| `figure, axes = result.plot(xlabel="Time", xunit="s")` | figure in the size of a journal, a thesis, or a screen |
+| `result.plot_profile("A", "tau")` | confidence region |
+
+Besides `XYData` with errors in `y` and `x`, covariance matrices and relative errors there are
+`CountData`, `HistogramData`, `EventData`, and `CustomCost` for your own likelihood. Several data
+sets can share parameters: `sf.fit([model1, model2], p0, [data1, data2])`. `help(sf.fit)` and
+`help(sf.XYData)` describe the options, the
+[documentation](https://amin-el-sayed.github.io/ScientificFitting.jl/) explains the statistics.
+
+The Julia interface has the same names with two differences. Models are called as `f(p, x)` there
+and as `f(x, A, tau)` here, like in SciPy. Derivatives are automatic there and differences here,
+which needs more calls of the model.

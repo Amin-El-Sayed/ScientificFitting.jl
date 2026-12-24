@@ -25,7 +25,7 @@ function parametric_bootstrap(result::FitResult; samples::Integer=1000, rng::Abs
     fits = map(1:samples) do _
         simulated = _with_terms(problem, Term[draw(rng) for draw in simulate])
         isfinite(_objective(simulated, best.q)) || return nothing
-        minimum = _minimize(simulated, best.q, 500, best.unit)
+        minimum = _minimize(simulated, best.q, 500, best.unit; near=true)
         minimum.success || return nothing
         return minimum.q, _scale(simulated, minimum.cost, length(best.q) - count(minimum.active))
     end

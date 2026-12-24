@@ -4,16 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scientificfitting"
-version = "0.4.0"
-description = "Python interface to the ScientificFitting Julia numerical core"
+version = "0.5.0.dev0"
+description = "Fit curves to measured data and quote reliable uncertainties"
 readme = "README.md"
 authors = [{name = "Amin El Sayed"}]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-# 0.9.35 loses Julia's real bindir when its executable is a symlink.
-# Revisit this cap after the loader regression test passes with an upstream fix.
-dependencies = ["numpy>=1.24", "juliacall>=0.9.34,<0.9.35"]
+dependencies = ["numpy>=1.24", "juliacall>=0.9.37"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
@@ -27,15 +25,13 @@ Issues = "https://github.com/Amin-El-Sayed/ScientificFitting.jl/issues"
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.7"]
-sparse = ["scipy>=1.10"]
-test = ["pytest>=7", "matplotlib>=3.7", "scipy>=1.10", "build>=1", "setuptools>=77",
-        "tomli>=2; python_version<'3.11'"]
+test = ["pytest>=7", "matplotlib>=3.7", "scipy>=1.10"]
 
 [tool.setuptools]
 packages = ["scientificfitting"]
 
 [tool.setuptools.package-data]
-scientificfitting = ["*.jl", "juliapkg.json"]
+scientificfitting = ["juliapkg.json", "py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

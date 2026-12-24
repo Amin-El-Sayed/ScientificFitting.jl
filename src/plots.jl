@@ -99,6 +99,33 @@ end
 _real_x(x::Vector{Float64}) = x
 _real_x(x) = throw(ArgumentError("a plot needs one real number per point as x"))
 
+"""
+Lines of the panel beside a plot: main part and subscript of the parameter name, its value
+with error, the power of ten of both, and a remark. Other lines have only a `text`.
+"""
+function _panel(result::FitResult)
+    (; problem, minimum, chi2, ndf, pvalue, scale) = result
+    parameters, sigma, ok = problem.parameters, stderror(result), SciMLBase.successful_retcode(result)
+    lines = map(eachindex(parameters.names)) do i
+        j = findfirst(==(i), parameters.free)
+        note = j === nothing ? " (held)" : ok && minimum.active[j] ? " (at bound)" : ""
+        text, power = ok ? _digits(result.values[i], sigma[i]) : ([_plain(result.values[i])], 0)
+        base, sub = _symbol_parts(parameters.names[i])
+        return (; base, sub, text=_minus(join(text, " ± ")), power, note)
+    end
+    remark(text) = push!(lines, (; base="", sub="", text=_minus(text), power=0, note=""))
+    if !ok
+        remark("The fit failed")
+    elseif isfinite(chi2) && problem.scale_known
+        remark("χ²/ndf = $(round(chi2; digits=1))/$ndf")
+        isfinite(pvalue) && remark(pvalue < 1e-3 ? "p < 0.001" : "p = $(_round(pvalue))")
+    elseif isfinite(chi2)
+        remark("scatter = $(_round(sqrt(scale))), ndf = $ndf")
+    end
+    return lines
+end
+_minus(text) = replace(text, "-" => "−")
+
 const _GREEK = Dict(zip(split("alpha beta gamma delta epsilon zeta eta theta kappa lambda mu nu xi pi rho sigma tau phi chi psi omega Gamma Delta Theta Lambda Sigma Phi Psi Omega"),
     split("α β γ δ ε ζ η θ κ λ μ ν ξ π ρ σ τ φ χ ψ ω Γ Δ Θ Λ Σ Φ Ψ Ω")))
 

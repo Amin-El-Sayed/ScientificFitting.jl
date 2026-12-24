@@ -149,7 +149,7 @@ function _least_squares(problem::FitProblem, q::Vector{Float64}, unit::Vector{Fl
     end
     jacobian(u, _) = _stacked_jacobian(problem, u .* unit, _steps(problem, u .* unit, unit)) .* unit' ./ size
     f = NonlinearFunction{false}(residual; jac=jacobian)
-    return solve(NonlinearCurveFitProblem(f, q ./ unit, [0.0]), algorithm; maxiters).u .* unit
+    return solve(NonlinearCurveFitProblem(f, q ./ unit, [0.0]), algorithm; maxiters, STOPPING...).u .* unit
 end
 
 """Newton's method with adaptive damping; steps stay inside the bounds."""
@@ -173,7 +173,8 @@ function _newton(problem::FitProblem, q::Vector{Float64}, unit, _, maxiters)
             trial = clamp.(full, steps.lower, steps.upper)
             step = trial .- q
             predicted = -(dot(g, step) + dot(step, H, step) / 2)
-            negligible = predicted <= 16eps() * max(abs(cost), 1.0)
+            # 1e-10 in units of -2 log L is a step of 1e-5 standard errors.
+            negligible = predicted <= max(16eps() * abs(cost), 1e-10 * _scale(problem, cost, 0))
             # A step cut off at a bound may point uphill; a shorter one does not.
             negligible && trial == full && return q
             trial_cost = _objective(problem, trial)
@@ -198,26 +199,33 @@ function _snap(problem::FitProblem, q, unit)
     return near != q && _objective(problem, near) <= _objective(problem, q) ? near : q
 end
 
+# Stop after several steps in a row shorter than 1e-5 standard errors. A rejected step has length
+# zero, so one is not enough; the default of 32 costs many more model calls.
+const STOPPING = (abstol=1e-5,
+    termination_condition=AbsNormSafeBestTerminationMode(norm; max_stalled_steps=8))
+
 # TrustRegion needs the fewest model calls; LevenbergMarquardt takes over where it stalls.
 # Both are named because compiling the candidates of the default takes minutes.
 const LEAST_SQUARES = ((_least_squares, TrustRegion()), (_least_squares, LevenbergMarquardt()))
+const NEWTON = ((_newton, nothing),)
 
-function _minimize(problem::FitProblem, start::Vector{Float64}, maxiters, start_unit=_start_units(problem, start))
-    best, best_unit = _inspect(problem, start, start_unit), start_unit
+"""Minimize from `start`. With `near=true` the start is close to the minimum, where Newton's method is fastest."""
+function _minimize(problem::FitProblem, start::Vector{Float64}, maxiters, start_unit=_start_units(problem, start); near=false)
+    best, best_unit, best_cost = nothing, start_unit, _objective(problem, start)
     sum_of_squares = all(term -> term isa ResidualTerm, problem.terms)
-    for (step, algorithm) in (sum_of_squares ? (LEAST_SQUARES..., (_newton, nothing)) : ((_newton, nothing),))
-        q, unit = step === _newton ? (best.q, best_unit) : (start, start_unit)
+    for (step, algorithm) in (!sum_of_squares ? NEWTON : near ? (NEWTON..., LEAST_SQUARES...) : (LEAST_SQUARES..., NEWTON...))
+        q, unit = step === _newton ? (best === nothing ? start : best.q, best_unit) : (start, start_unit)
         for _ in 1:ROUNDS
             q = _snap(problem, step(problem, q, unit, algorithm, maxiters), unit)
             all(isfinite, q) && isfinite(_objective(problem, q)) || break
             updated = _units(problem, q, unit)
             unit = ifelse.(isnan.(updated), unit, updated)
             minimum = _inspect(problem, q, unit)
-            (minimum.success || minimum.cost < best.cost) && ((best, best_unit) = (minimum, unit))
+            (minimum.success || minimum.cost < best_cost) && ((best, best_unit, best_cost) = (minimum, unit, minimum.cost))
             minimum.success && return minimum
         end
     end
-    return best
+    return best === nothing ? _inspect(problem, start, start_unit) : best
 end
 
 """
@@ -226,7 +234,9 @@ end
 Minimize the cost of `problem`. `start` replaces the starting values, for example
 to finish a fit found by another minimizer. Held parameters keep their value from `p0`, and
 values outside the bounds are moved to the bound. Without `start`, a fit with errors in `x` or
-relative errors is preceded by one with constant errors in `y` only.
+relative errors is preceded by one with constant errors in `y` only. `maxiters` limits the
+iterations of one attempt; an attempt without success is repeated a few times from the best
+point found, also with another method.
 
 `result.retcode` is `ReturnCode.Success` only if the result is within 1e-3 standard
 errors of a stationary point of the cost (or within rounding error), and if the data

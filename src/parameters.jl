@@ -57,7 +57,16 @@ struct Parameters
     upper::Vector{Float64}
 end
 
+# For Python: a NamedTuple would be a new type, to be compiled, for every set of names.
+struct NamedStart <: AbstractVector{Float64}
+    names::Vector{Symbol}
+    values::Vector{Float64}
+end
+Base.size(start::NamedStart) = size(start.values)
+Base.getindex(start::NamedStart, i::Int) = start.values[i]
+
 _names_and_shape(p0::NamedTuple) = collect(Symbol, keys(p0)), AsNamedTuple{keys(p0)}()
+_names_and_shape(p0::NamedStart) = p0.names, AsVector()
 _names_and_shape(p0::AbstractVector) = [Symbol(:p, i) for i in eachindex(p0)], AsVector()
 
 function Parameters(p0, bounds, fixed)

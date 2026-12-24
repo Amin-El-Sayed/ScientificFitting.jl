@@ -34,7 +34,7 @@ function _refit(result::FitResult, guess::Vector{Float64}, held)
     reduced = Parameters(parameters.names, parameters.shape, _expand(parameters, guess),
         parameters.free[others], parameters.lower[others], parameters.upper[others])
     minimum = _minimize(FitProblem(reduced, problem.data, problem.terms, problem.scale_known, problem.autodiff),
-        guess[others], 500, result.minimum.unit[others])
+        guess[others], 500, result.minimum.unit[others]; near=true)
     q = copy(guess)
     q[others] = minimum.q
     # Other parameters may become undetermined on the way, for example the position of
