@@ -1,6 +1,8 @@
 """References: scipy, closed formulas and numpy, never stored output."""
 
+import copy
 import pickle
+import threading
 import warnings
 
 import numpy as np
@@ -189,6 +191,11 @@ def test_whitening(y):
         result = sf.fit(decay, P0, sf.XYData(X, y, whitening=operator))
         assert result.params == pytest.approx(reference.params, rel=1e-5)
         assert result.loglikelihood == pytest.approx(reference.loglikelihood)
+    noise = np.linspace(0.1, 0.2, 13)
+    both = sf.fit(decay, P0, sf.XYData(X, y, cov_y=covariance + np.diag(noise**2)))
+    result = sf.fit(decay, P0, sf.XYData(X, y, whitening=sf.exponential_whitening(X, 0.3, 1.5, sigma_y=noise)))
+    assert result.params == pytest.approx(both.params, rel=1e-5)
+    assert result.loglikelihood == pytest.approx(both.loglikelihood)
 
 
 def test_several_coordinates():
@@ -208,12 +215,45 @@ def test_input_is_copied(y):
 
 
 def test_pickle(result):
-    copy = pickle.loads(pickle.dumps(result))
-    assert copy.params == result.params
-    assert repr(copy) == repr(result)
-    np.testing.assert_array_equal(copy.covariance, result.covariance)
-    with pytest.raises(RuntimeError, match="fit again"):
-        copy.confint("tau")
+    loaded = pickle.loads(pickle.dumps(result))
+    assert loaded.params == result.params
+    assert repr(loaded) == repr(result)
+    np.testing.assert_array_equal(loaded.covariance, result.covariance)
+    bootstrap = pickle.loads(pickle.dumps(result.bootstrap(5, seed=1)))
+    assert len(bootstrap.samples["tau"]) == 5
+    for unpickled in (loaded, bootstrap):
+        with pytest.raises(RuntimeError, match="fit again"):
+            unpickled.confint("tau")
+    assert copy.deepcopy(result).confint("tau") == result.confint("tau")
+
+
+def test_names_are_those_of_python(y):
+    # Python reads the micro sign in source code as the Greek letter.
+    result = sf.fit(lambda x, µ, b: µ * x + b, {"\u00b5": -1.0, "b": 0.0}, sf.XYData(X, y), bounds={"\u03bc": (None, 0)})
+    assert result["\u00b5"] == result["\u03bc"] < 0
+
+
+def test_other_threads_are_refused(result):
+    errors = []
+
+    def work():
+        try:
+            result.confint("tau")
+        except RuntimeError as error:
+            errors.append(str(error))
+    thread = threading.Thread(target=work)
+    thread.start()
+    thread.join()
+    assert "processes" in errors[0]
+
+
+def test_warnings_name_the_line_of_the_user(y):
+    saturation = sf.fit(lambda x, V, K: V * x / (K + x), {"V": 1.0, "K": 0.5},
+                        sf.XYData([0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2], [0.09, 0.13, 0.26, 0.31, 0.47, 0.55, 0.68], sigma_y=0.15),
+                        bounds={"K": (0, None)})
+    with pytest.warns(UserWarning) as caught:
+        saturation.profile("K", "V")
+    assert {w.filename for w in caught} == {__file__}
 
 
 @pytest.mark.parametrize("error, call", [
@@ -225,6 +265,12 @@ def test_pickle(result):
     (ValueError, lambda y: sf.fit(lambda x, a: 1.0, {"a": 1}, sf.XYData(X, y))),
     (ValueError, lambda y: sf.XYData(X, y + 1j)),
     (ValueError, lambda y: sf.fit([line], {"a": 1, "b": 1}, [])),
+    (ValueError, lambda y: sf.fit(line, {"a": [1, 2], "b": [0, 1]}, sf.XYData(X, y))),
+    (ValueError, lambda y: sf.XYData(np.ma.array(X, mask=X > 5), y)),
+    (ValueError, lambda y: sf.Prior(["a", "b"], [1, 2], [0.1, 0.2])),
+    (IndexError, lambda y: sf.fit(line, {"a": 1, "b": 1}, sf.XYData(X, y)).predict(X, dataset=1)),
+    (TypeError, lambda y: sf.fit(line, {"a": 1, "b": 1}, sf.XYData(X, y), fixed={"b": 0})),
+    (TypeError, lambda y: sf.fit([line, line], {"a": 1, "b": 1}, sf.XYData(X, y))),
     (TypeError, lambda y: sf.fit(line, [1, 1], sf.XYData(X, y))),
     (TypeError, lambda y: sf.fit(line, {"a": 1, "b": 1}, y)),
     (TypeError, lambda y: sf.fit(line, {"a": 1, "c": 1}, sf.XYData(X, y))),

@@ -6,8 +6,8 @@ using PrecompileTools: @compile_workload, @setup_workload
 using PythonCall
 using Random: Xoshiro, default_rng
 using ScientificFitting
-using ScientificFitting: NamedStart, OKABE_ITO, PLOT_STYLES, PlotData, SciMLBase, _panel, _parameter_rows, aic, aicc, bic, dof,
-    loglikelihood, nobs, stderror
+using ScientificFitting: NamedStart, OKABE_ITO, PLOT_STYLES, PlotData, SciMLBase, _panel, _parameter_rows, _plot_data, aic, aicc, bic,
+    dof, loglikelihood, nobs, stderror
 using SparseArrays: SparseMatrixCSC
 
 # ---- one entry point, with warnings and errors in a form Python can raise
@@ -71,8 +71,9 @@ function _whitening(v)
     f, a, b = v
     pyis(f, pybuiltins.None) || return WhiteningOperator((out, r) -> (out .= pyconvert(Vector{Float64}, f(r)); nothing);
         logdet_covariance=pyconvert(Float64, a), marginal_sigma=_array(b))
-    x, sigma, correlation_length = a
-    return exponential_whitening(_array(x), pyconvert(Float64, sigma), pyconvert(Float64, correlation_length))
+    x, sigma, correlation_length, sigma_y = a
+    return exponential_whitening(_array(x), pyconvert(Float64, sigma), pyconvert(Float64, correlation_length);
+        sigma_y=_array(sigma_y))
 end
 
 function _data(description)
@@ -142,8 +143,8 @@ function run_diagnose(result)
         pydict(String(key) => p for (key, p) in pairs(diagnosis.pvalues)), _text(diagnosis)))
 end
 
-run_plot_data(result, dataset, level, xlims, logx) = _fields(
-    PlotData(result, dataset; level, xlims=xlims === nothing ? nothing : _array(xlims), logx), fieldnames(PlotData))
+run_plot_data(result, datasets, level, xlims, logx) = pylist(map(d -> _fields(d, fieldnames(PlotData)),
+    _plot_data(result, pyconvert(Vector{Int}, datasets); level, xlims=xlims === nothing ? nothing : _array(xlims), logx)))
 run_panel(result) = pylist(map(line -> _fields(line, keys(line)), _panel(result)))
 run_symbol(name) = pytuple(ScientificFitting._symbol_parts(name))
 run_settings() = pytuple((pydict(String(name) => _fields(style, keys(style)) for (name, style) in pairs(PLOT_STYLES)),
@@ -191,7 +192,7 @@ const FUNCTIONS = Dict{String, Any}("fit" => run_fit, "intervals" => run_interva
             run("diagnose", result)
             run("panel", result)
             data[1] == "EventData" && continue
-            run("plot_data", result, 1, 0.95, none, false)
+            run("plot_data", result, pylist([1]), 0.95, none, false)
         end
     end
 end

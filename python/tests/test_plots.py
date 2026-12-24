@@ -106,6 +106,25 @@ def test_own_axes_and_options(results):
         results["curve"].plot(colour="red")
 
 
+def test_logarithmic_y_axis_shows_the_points():
+    # The band and some error bars reach below zero.
+    y = [98.0, 53.1, 29.2, 14.6, 9.1, 3.2, 3.4, 0.9, 1.2]
+    result = sf.fit(lambda x, A, tau: A * np.exp(-x / tau), {"A": 90.0, "tau": 2.0}, sf.XYData(np.arange(9), y, sigma_y=1.0))
+    figure, (axis, _) = result.plot(yscale="log")
+    assert 0.3 < axis.get_ylim()[0] < 0.9
+    plt.close(figure)
+
+
+def test_histograms_of_different_bins_are_densities():
+    values = np.random.default_rng(3).normal(5, 1, 1000)
+    data = [sf.HistogramData(edges, np.histogram(values, edges)[0]) for edges in (np.linspace(0, 10, 21), np.linspace(0, 10, 11))]
+    model = lambda x, N, mu, s: normal(x, N, mu, s, 0.0)  # noqa: E731
+    figure, (axis, _) = sf.fit([model] * 2, {"N": 900.0, "mu": 5.0, "s": 1.2}, data).plot()
+    for container, d in zip(axis.containers, data):
+        np.testing.assert_allclose(container.lines[0].get_ydata(), d.counts / np.diff(d.edges))
+    plt.close(figure)
+
+
 def test_pdf_has_embedded_fonts(results, tmp_path):
     figure, _ = results["curve"].plot(style="journal")
     figure.savefig(tmp_path / "plot.pdf")

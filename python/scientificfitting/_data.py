@@ -4,12 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from unicodedata import normalize
 
 import numpy as np
 
 
+def parameter(name):
+    """Name of a parameter as Python reads it in source code, where µ and μ are the same letter."""
+    return normalize("NFKC", str(name))
+
+
 def real(values, name):
     """Copy as an array of floats, or as a SciPy matrix in CSC form."""
+    if np.ma.is_masked(values):
+        raise ValueError(f"{name} has masked values; remove these points from all arrays")
     if hasattr(values, "tocsc"):
         matrix = values.tocsc(copy=True).astype(float)
         matrix.sum_duplicates()
@@ -141,9 +149,17 @@ class Prior:
     mean: np.ndarray
     sigma: np.ndarray
 
-    def _describe(self):
+    def __post_init__(self):
         names = [self.name] if isinstance(self.name, str) else list(self.name)
-        return names, real(self.mean, "mean"), real(self.sigma, "sigma")
+        mean, sigma, k = real(self.mean, "mean"), real(self.sigma, "sigma"), len(names)
+        if not (mean.shape == () and sigma.shape in ((), (2,)) if k == 1 else (mean.shape, sigma.shape) == ((k,), (k, k))):
+            raise ValueError("a Prior needs a name, a mean and an uncertainty or a pair of them, "
+                             "or several names, their means and their covariance matrix")
+        for key, value in (("name", [parameter(name) for name in names]), ("mean", mean), ("sigma", sigma)):
+            object.__setattr__(self, key, value)
+
+    def _describe(self):
+        return self.name, self.mean, self.sigma
 
 
 @dataclass(frozen=True, eq=False)
@@ -159,16 +175,22 @@ class WhiteningOperator:
     marginal_sigma: np.ndarray | None = None
     _exponential: tuple | None = field(default=None, repr=False)
 
+    def __post_init__(self):
+        if self.marginal_sigma is not None:
+            object.__setattr__(self, "marginal_sigma", real(self.marginal_sigma, "marginal_sigma"))
+
     def _describe(self):
         if self._exponential is not None:
             return None, self._exponential, None
-        sigma = None if self.marginal_sigma is None else real(self.marginal_sigma, "marginal_sigma")
-        return lambda r: np.asarray(self.whiten(np.asarray(r)), dtype=float), float(self.logdet_covariance), sigma
+        return (lambda r: np.asarray(self.whiten(np.asarray(r)), dtype=float), float(self.logdet_covariance),
+                self.marginal_sigma)
 
 
-def exponential_whitening(x, sigma, correlation_length) -> WhiteningOperator:
-    """Noise with covariance `sigma**2 * exp(-abs(x[i] - x[j]) / correlation_length)`.
+def exponential_whitening(x, sigma, correlation_length, sigma_y=0.0) -> WhiteningOperator:
+    """Noise with covariance `sigma**2 * exp(-abs(x[i] - x[j]) / correlation_length)`, for example a slow drift.
 
-    `x` must be strictly increasing. Time and memory grow linearly with the number of points.
+    `sigma_y` is an additional independent error of each point. `x` must be strictly increasing.
+    Time and memory grow linearly with the number of points.
     """
-    return WhiteningOperator(None, np.nan, None, (real(x, "x"), float(sigma), float(correlation_length)))
+    return WhiteningOperator(None, np.nan, None, (real(x, "x"), float(sigma), float(correlation_length),
+                                                  real(sigma_y, "sigma_y")))

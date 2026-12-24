@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from html import escape
+from operator import index
 from types import SimpleNamespace
 
 import numpy as np
 
-from ._data import CustomCost, Prior, real
+from ._data import CustomCost, Prior, parameter, real
 from ._julia import call
 
 
@@ -18,7 +20,7 @@ def _keep(errors, function):
     def guarded(*args):
         try:
             return function(*args)
-        except Exception as error:
+        except BaseException as error:      # also Ctrl-C
             errors.append(error)
             raise
     return guarded
@@ -59,13 +61,21 @@ def fit(model: Callable | Sequence[Callable] | CustomCost, p0: Mapping[str, floa
     """
     if not isinstance(p0, Mapping) or not p0:
         raise TypeError('p0 must be a dict of names and starting values, for example {"A": 5.0, "tau": 2.0}')
-    names = [str(name) for name in p0]
-    start = real([p0[name] for name in p0], "p0")
+    names = [parameter(name) for name in p0]
+    start = real(list(p0.values()), "p0")
+    if start.ndim != 1:
+        raise ValueError("p0 needs one number for each parameter")
+    if isinstance(fixed, Mapping):
+        raise TypeError("fixed takes names; the parameters are held at their values in p0")
+    if bounds is not None and not isinstance(bounds, Mapping):
+        raise TypeError('bounds must be a dict, for example {"tau": (0, None)}')
     if isinstance(model, CustomCost):
         if data is not None:
             raise TypeError("a CustomCost takes no data; use fit(cost, p0)")
         models, datasets = [None], [model]
     elif isinstance(model, Sequence):
+        if not isinstance(data, Sequence):
+            raise TypeError("several models need a list of data sets, one for each model")
         models, datasets = list(model), list(data)
         if len(models) != len(datasets):
             raise ValueError(f"got {len(models)} models for {len(datasets)} data sets")
@@ -80,10 +90,10 @@ def fit(model: Callable | Sequence[Callable] | CustomCost, p0: Mapping[str, floa
         else:
             raise TypeError("data must be XYData, CountData, HistogramData, or EventData, "
                             "for example XYData(x, y, sigma_y=0.1)")
-    limits = [(name, -np.inf if lo is None else float(lo), np.inf if hi is None else float(hi))
+    limits = [(parameter(name), -np.inf if lo is None else float(lo), np.inf if hi is None else float(hi))
               for name, (lo, hi) in (bounds or {}).items()]
-    fixed = [fixed] if isinstance(fixed, str) else list(fixed)
-    priors = [priors] if isinstance(priors, Prior) else list(priors)
+    fixed = [parameter(name) for name in ([fixed] if isinstance(fixed, str) else fixed or ())]
+    priors = [priors] if isinstance(priors, Prior) else list(priors or ())
     functions = [f and _keep(errors, _call_model(f, names)) for f in models]
     try:
         julia, values = call("fit", functions, names, start, descriptions, limits, fixed,
@@ -93,6 +103,12 @@ def fit(model: Callable | Sequence[Callable] | CustomCost, p0: Mapping[str, floa
             raise errors[0] from None
         raise
     return Result(julia, names, values, len(datasets))
+
+
+def _call_on(julia, name, *args):
+    if julia is None:
+        raise RuntimeError("a pickled result holds only numbers; fit again for intervals, curves and plots")
+    return call(name, julia, *args)
 
 
 class Result:
@@ -132,12 +148,26 @@ class Result:
     def __getstate__(self):
         return {**self.__dict__, "_julia": None}
 
+    def __deepcopy__(self, memo):
+        copied = object.__new__(Result)
+        copied.__dict__ = {**deepcopy(self.__getstate__(), memo), "_julia": self._julia}
+        return copied
+
+    def __copy__(self):
+        return deepcopy(self)
+
     def _call(self, name, *args):
-        if self._julia is None:
-            raise RuntimeError("this result was unpickled and holds only numbers; fit again")
-        return call(name, self._julia, *args)
+        return _call_on(self._julia, name, *args)
+
+    def _position(self, dataset):
+        """Number of a data set in Julia, which counts from 1."""
+        try:
+            return range(1, self._datasets + 1)[dataset]
+        except IndexError:
+            raise IndexError(f"there is no data set {dataset}; the fit has {self._datasets}, counted from 0") from None
 
     def _name(self, name):
+        name = parameter(name)
         if name not in self.params:
             raise KeyError(f"no parameter named {name!r}; the parameters are {', '.join(self.names)}")
         return name
@@ -174,7 +204,7 @@ class Result:
         """
         points = real(x, "x")
         sigma = None if sigma_y is None else real(sigma_y, "sigma_y")
-        values = self._call("predict", np.atleast_1d(points), interval, float(level), int(dataset) + 1, sigma)
+        values = self._call("predict", np.atleast_1d(points), interval, float(level), self._position(dataset), sigma)
 
         def shape(v):
             v = np.array(v, dtype=float)
@@ -193,7 +223,7 @@ class Result:
 
     def bootstrap(self, samples: int = 1000, seed: int | None = None) -> Bootstrap:
         """Simulate the experiment with the fitted parameters as truth and fit each simulation."""
-        julia, values, failed = self._call("bootstrap", int(samples), seed)
+        julia, values, failed = self._call("bootstrap", int(samples), None if seed is None else index(seed))
         return Bootstrap(julia, self, np.array(values, dtype=float), failed)
 
     def profile(self, name: str, name2: str | None = None, level: float = 0.95, points: int | None = None):
@@ -229,7 +259,8 @@ class Result:
     def plot(self, **options):
         """Data, fitted curve with confidence band, and pulls. Returns `(figure, axes)`.
 
-        - `style`: "journal" (86 mm wide, 8 pt), "thesis" (150 mm, 10 pt, serif) or "screen".
+        - `style`: "journal" (86 mm wide, 8 pt), "thesis" (150 mm, 10 pt, serif) or "screen",
+          the default except for your own axes.
         - `width`: another width in mm; text keeps its size. `dark=True`: dark background.
         - `xlabel`, `ylabel`, `xunit`, `yunit`; `xscale`, `yscale`: "linear" or "log".
         - `dataset`: position or list of positions, all by default; `labels` names them.
@@ -251,18 +282,24 @@ class Result:
 
 
 class Bootstrap:
-    """Simulated fits: `samples["tau"]` is an array; `failed` counts the fits without a result."""
+    """Simulated fits: `samples["tau"]` is an array; `failed` counts the fits without a result.
+
+    A copy made by pickling keeps the samples, but has no `confint`.
+    """
 
     def __init__(self, julia, result, samples, failed):
         self._julia, self._result, self.failed = julia, result, failed
         free = [name for name, row in zip(result.names, result._rows) if not row[1].endswith("(held)")]
         self.samples: dict[str, np.ndarray] = dict(zip(free, samples))
 
+    def __getstate__(self):
+        return {**self.__dict__, "_julia": None}
+
     def confint(self, name: str | None = None, level: float = 0.95):
         """Interval of one parameter, or a dict of all, from the quantiles of the samples."""
         if name is not None:
-            return tuple(call("intervals", self._julia, self._result._name(name), float(level)))
-        return dict(zip(self._result.names, map(tuple, call("intervals", self._julia, None, float(level)))))
+            return tuple(_call_on(self._julia, "intervals", self._result._name(name), float(level)))
+        return dict(zip(self._result.names, map(tuple, _call_on(self._julia, "intervals", None, float(level)))))
 
 
 @dataclass(frozen=True)

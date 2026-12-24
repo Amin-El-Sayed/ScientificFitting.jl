@@ -49,6 +49,5 @@ sets can share parameters: `sf.fit([model1, model2], p0, [data1, data2])`. `help
 `help(sf.XYData)` describe the options, the
 [documentation](https://amin-el-sayed.github.io/ScientificFitting.jl/) explains the statistics.
 
-The Julia interface has the same names with two differences. Models are called as `f(p, x)` there
-and as `f(x, A, tau)` here, like in SciPy. Derivatives are automatic there and differences here,
-which needs more calls of the model.
+Models are called as `f(x, A, tau)`, like in SciPy, and as `f(p, x)` in Julia. Data sets are counted
+from 0 here and from 1 there. Fits run in the main thread; for many fits in parallel use processes.
