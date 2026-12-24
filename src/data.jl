@@ -125,6 +125,7 @@ struct EventData <: FitData
         extended == (domain !== nothing) ||
             throw(ArgumentError("extended=true and domain=(a, b) belong together"))
         extended || return new(values, nothing)
+        length(domain) == 2 || throw(DimensionMismatch("domain must be two numbers (a, b), got $(length(domain))"))
         a, b = Float64.(domain)
         isfinite(a) && isfinite(b) && a < b || throw(DomainError(domain, "domain must be a finite interval (a, b) with a < b"))
         all(v -> a <= v <= b, values) || throw(DomainError(domain, "domain does not contain all events"))

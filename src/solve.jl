@@ -40,7 +40,7 @@ function _inspect(problem::FitProblem, q::Vector{Float64}, unit::Vector{Float64}
     scale = _scale(problem, cost, length(F))
     distance = sqrt(max(dot(g, inverse, g), 0.0) / 2scale)
     # Rounding limits how well the minimum can be located.
-    success = !any(undetermined) && distance <= max(TOLERANCE, noise / sqrt(weakest))
+    success = !any(undetermined) && distance <= max(TOLERANCE, noise / sqrt(weakest), sqrt(16eps() * abs(cost) / scale))
     return Minimum(q, cost, active, distance, undetermined, inverse, unit, success)
 end
 
@@ -204,16 +204,21 @@ end
 const STOPPING = (abstol=1e-5,
     termination_condition=AbsNormSafeBestTerminationMode(norm; max_stalled_steps=8))
 
-# TrustRegion needs the fewest model calls; LevenbergMarquardt takes over where it stalls.
-# Both are named because compiling the candidates of the default takes minutes.
-const LEAST_SQUARES = ((_least_squares, TrustRegion()), (_least_squares, LevenbergMarquardt()))
-const NEWTON = ((_newton, nothing),)
+# Of the methods in CurveFit.jl, TrustRegion needs the fewest model calls. Both are named
+# because compiling the candidates of the default takes minutes.
+const TRUST_REGION, LEVENBERG_MARQUARDT = (_least_squares, TrustRegion()), (_least_squares, LevenbergMarquardt())
+const NEWTON = (_newton, nothing)
 
-"""Minimize from `start`. With `near=true` the start is close to the minimum, where Newton's method is fastest."""
+"""
+Minimize from `start` by one method after the other until `_inspect` accepts the result. With
+`near=true` the start is close to the minimum, where Newton's method is fastest.
+"""
 function _minimize(problem::FitProblem, start::Vector{Float64}, maxiters, start_unit=_start_units(problem, start); near=false)
     best, best_unit, best_cost = nothing, start_unit, _objective(problem, start)
     sum_of_squares = all(term -> term isa ResidualTerm, problem.terms)
-    for (step, algorithm) in (!sum_of_squares ? NEWTON : near ? (NEWTON..., LEAST_SQUARES...) : (LEAST_SQUARES..., NEWTON...))
+    methods = !sum_of_squares ? (NEWTON,) : near ? (NEWTON, TRUST_REGION, LEVENBERG_MARQUARDT) :
+        (TRUST_REGION, NEWTON, LEVENBERG_MARQUARDT)
+    for (step, algorithm) in methods
         q, unit = step === _newton ? (best === nothing ? start : best.q, best_unit) : (start, start_unit)
         for _ in 1:ROUNDS
             q = _snap(problem, step(problem, q, unit, algorithm, maxiters), unit)
@@ -235,8 +240,8 @@ Minimize the cost of `problem`. `start` replaces the starting values, for exampl
 to finish a fit found by another minimizer. Held parameters keep their value from `p0`, and
 values outside the bounds are moved to the bound. Without `start`, a fit with errors in `x` or
 relative errors is preceded by one with constant errors in `y` only. `maxiters` limits the
-iterations of one attempt; an attempt without success is repeated a few times from the best
-point found, also with another method.
+iterations of one attempt; an attempt without success is repeated a few times, also with
+other methods.
 
 `result.retcode` is `ReturnCode.Success` only if the result is within 1e-3 standard
 errors of a stationary point of the cost (or within rounding error), and if the data

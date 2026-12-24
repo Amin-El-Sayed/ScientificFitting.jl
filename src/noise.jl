@@ -29,30 +29,41 @@ function _positive(name, sigma)
 end
 
 """
-    exponential_whitening(x, sigma, correlation_length) -> WhiteningOperator
+    exponential_whitening(x, sigma, correlation_length; sigma_y=0) -> WhiteningOperator
 
-Noise with covariance `sigma^2 * exp(-abs(x[i] - x[j]) / correlation_length)`, for
-strictly increasing `x`. Time and memory grow linearly with the number of points.
+Noise with covariance `sigma^2 * exp(-abs(x[i] - x[j]) / correlation_length)`, for example a slow
+drift, for strictly increasing `x`. `sigma_y` is an additional independent error of each point.
+Time and memory grow linearly with the number of points.
 """
-function exponential_whitening(x::AbstractVector{<:Real}, sigma::Real, correlation_length::Real)
+function exponential_whitening(x::AbstractVector{<:Real}, sigma::Real, correlation_length::Real; sigma_y=0.0)
     grid = _float_vector("x", x)
     gap = diff(grid)
     all(>(0), gap) || throw(DomainError(x, "x must be strictly increasing"))
     s, ell = _positive("sigma", sigma), _positive("correlation_length", correlation_length)
+    n = length(grid)
+    independent = sigma_y == 0 ? zeros(n) : _positive("sigma_y", sigma_y) .^ 2 .* ones(n)
+    # Kalman filter: the drift is predicted from the points before, and `variance` is the
+    # variance of a point around its prediction. It does not depend on the data.
     rho = exp.(-gap ./ ell)
-    innovation = -expm1.(-2 .* gap ./ ell)          # 1 - rho^2 without cancellation
-    scale = 1 ./ (s .* sqrt.(innovation))
+    variance, gain = similar(grid), similar(grid)
+    drift = s^2
+    for i in 1:n
+        variance[i] = drift + independent[i]
+        gain[i] = drift / variance[i]
+        i < n && (drift = rho[i]^2 * drift * independent[i] / variance[i] - s^2 * expm1(-2gap[i] / ell))
+    end
+    scale = 1 ./ sqrt.(variance)
     function whiten!(out, r)
-        length(r) == length(grid) ||
-            throw(DimensionMismatch("$(length(r)) residuals for $(length(grid)) values of x"))
-        out[1] = r[1] / s
-        for i in 2:length(r)
-            out[i] = (r[i] - rho[i - 1] * r[i - 1]) * scale[i - 1]
+        length(r) == n || throw(DimensionMismatch("$(length(r)) residuals for $n values of x"))
+        prediction = zero(eltype(r))
+        for i in 1:n
+            deviation = r[i] - prediction
+            out[i] = deviation * scale[i]
+            i < n && (prediction = rho[i] * (prediction + gain[i] * deviation))
         end
         return out
     end
-    return WhiteningOperator(whiten!; logdet_covariance=2length(grid) * log(s) + sum(log, innovation),
-        marginal_sigma=s)
+    return WhiteningOperator(whiten!; logdet_covariance=sum(log, variance), marginal_sigma=sqrt.(s^2 .+ independent))
 end
 
 # `whitener` maps residuals to unit variance: 1 ./ sigma, a Cholesky factor of the

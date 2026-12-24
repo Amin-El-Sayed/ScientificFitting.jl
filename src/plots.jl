@@ -35,13 +35,31 @@ struct PlotData
     bin::Union{Nothing, Float64}
 end
 
-function PlotData(result::FitResult, dataset::Integer; level::Real=0.95, xlims=nothing, logx::Bool=false, points::Integer=600)
+"""The data sets to be drawn into one axis, with counts per bin of the same width."""
+function _plot_data(result::FitResult, datasets; options...)
+    data = [PlotData(result, i; options...) for i in datasets]
+    bins = [d.bin for d in data if d.bin !== nothing]
+    all(bin -> isapprox(bin, bins[1]; rtol=1e-6), bins) && return data
+    return map(data) do d
+        d.bin === nothing && return d
+        per_unit(v) = v === nothing ? nothing : v ./ d.bin
+        PlotData(d.x, per_unit(d.y), d.sigma_x, per_unit(d.sigma_y), d.pulls, d.curve_x, per_unit(d.curve),
+            per_unit(d.lower), per_unit(d.upper), 1.0)
+    end
+end
+
+function PlotData(result::FitResult, dataset::Integer; level::Real=0.95, xlims=nothing, logx::Bool=false, points::Integer=1000)
     1 <= dataset <= length(result.problem.data) || throw(ArgumentError("there is no data set number $dataset"))
     term = result.problem.terms[dataset]
     (; x, y, sigma_x, sigma_y, pulls, range, factor, bin) = _points(term, result)
-    lo, hi = Float64.(something(xlims, range))
+    if logx
+        shown = x .> 0
+        any(shown) || throw(DomainError(maximum(x), "a logarithmic axis needs positive x"))
+        x, y, sigma_x, sigma_y, pulls = map(v -> v === nothing ? nothing : v[shown], (x, y, sigma_x, sigma_y, pulls))
+    end
+    lo, hi = extrema(Float64.(something(xlims, range)))
     lo < hi || ((lo, hi) = (lo - 0.5, hi + 0.5))
-    logx && lo <= 0 && (lo = minimum(filter(>(0), x)))
+    logx && lo <= 0 && (lo = minimum(x))
     curve_x = logx ? exp10.(Base.range(log10(lo), log10(hi); length=points)) : collect(Base.range(lo, hi; length=points))
     if SciMLBase.successful_retcode(result)
         (; prediction, lower, upper) = predict(result, curve_x; interval=:confidence, level, dataset)
@@ -118,7 +136,7 @@ function _panel(result::FitResult)
         remark("The fit failed")
     elseif isfinite(chi2) && problem.scale_known
         remark("χ²/ndf = $(round(chi2; digits=1))/$ndf")
-        isfinite(pvalue) && remark(pvalue < 1e-3 ? "p < 0.001" : "p = $(_round(pvalue))")
+        isfinite(pvalue) && remark("p $(_probability(pvalue))")
     elseif isfinite(chi2)
         remark("scatter = $(_round(sqrt(scale))), ndf = $ndf")
     end
@@ -140,7 +158,7 @@ end
 
 Data, fitted curve with its confidence band, and pulls, that is, deviations in units of the
 standard uncertainty. Works for all data with a curve; histograms and events are drawn as
-counts per bin. Load a Makie backend first, for example `using CairoMakie`.
+counts per bin, or per unit of `x` if the bins differ. Load a Makie backend first, for example `using CairoMakie`.
 
   - `style`: `:journal` for one column of a journal (86 mm wide, 8 pt), `:thesis` for a
     text width of 150 mm with LaTeX fonts, `:screen` for notebooks and slides.

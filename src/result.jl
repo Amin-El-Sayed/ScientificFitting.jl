@@ -86,7 +86,7 @@ function _message(problem::FitProblem, minimum::Minimum)
     names = problem.parameters.names[problem.parameters.free][minimum.undetermined]
     isempty(names) || return "the data do not determine $(join(names, ", ")) near the last point; try other starting values, or hold a parameter with fixed" *
         (any(term -> term isa EventTerm && term.total === nothing, problem.terms) ?
-         "; without extended=true the density must be normalized" : "") *
+         "; without a domain the density must be normalized" : "") *
         (any(term -> term isa CustomTerm, problem.terms) ? ", or the cost is not smooth at its minimum" : "")
     isfinite(minimum.distance) || return "the derivatives of the cost are not finite"
     return "no minimum found; the last point is about $(round(minimum.distance; sigdigits=2)) standard errors away from one; try other starting values"

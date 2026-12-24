@@ -83,6 +83,12 @@ cases = [
     "two data sets" => (fit([decay, decay], start, [XYData(x, y; sigma_y=0.3), XYData(x, y .+ 0.2; sigma_y=0.3)]), (; labels=["Morning", "Afternoon"])),
     "held and at bound" => (fit(decay, start, XYData(x, y; sigma_y=0.3); fixed=:b, bounds=(tau=(0, 1.5),)), (;)),
 ]
+# Four parameters, one of them negative, leave little room for the ticks.
+four = fit((p, x) -> decay(p, x) .+ p.c .* x, (A=90.0, tau=2.0, b=0.0, c=0.0), XYData(x, 20 .* y; sigma_y=1.0))
+# Data sets with the limits of a logarithmic axis, bins of two widths and an open region.
+push!(cases, "below zero" => (fit((p, x) -> @.(p.A * exp(-x / p.tau)), (A=90.0, tau=2.0),
+    XYData(0:8, [98.0, 53.1, 29.2, 14.6, 9.1, 3.2, 3.4, 0.9, 1.2]; sigma_y=1.0)), (; yscale=log10)))
+push!(cases, "six data sets" => (fit(fill(decay, 6), start, [XYData(x, y .+ 0.1i; sigma_y=0.3) for i in 1:6]), (;)))
 styles = isempty(ARGS) ? (:journal, :thesis, :screen) : Tuple(Symbol.(ARGS))
 
 @testset "plots" begin
@@ -95,6 +101,7 @@ styles = isempty(ARGS) ? (:journal, :thesis, :screen) : Tuple(Symbol.(ARGS))
         @test problems(plot_profile(reference, :tau; style), width) == []
         @test problems(plot_profile(reference, :A, :tau; style, labels=(tau="τ (µs)",)), width) == []
         @test problems(plot_profile(reference; style), width) == []
+        @test problems(plot_profile(four; style), width) == []
     end
 
     @testset "content" begin
@@ -107,6 +114,12 @@ styles = isempty(ARGS) ? (:journal, :thesis, :screen) : Tuple(Symbol.(ARGS))
         shown = ScientificFitting.PlotData(wide, 1)
         @test shown.y[1] ≈ sum(counts[1:16]) / 4
         @test shown.y[2] ≈ counts[17] / 0.25
+        # The same holds for two histograms in one axis.
+        double = [sum(counts[i:(i + 1)]) for i in 1:2:39]
+        both = fit([peak, peak], histogram.params, [HistogramData(edges, counts), HistogramData(0:0.5:10, double)]; bounds=free)
+        first_shown, second_shown = ScientificFitting._plot_data(both, 1:2)
+        @test first_shown.y ≈ counts ./ 0.25
+        @test second_shown.y ≈ double ./ 0.5
         # The curve, integrated over the range, gives the expected number of events.
         for i in (6, 7)
             shown = ScientificFitting.PlotData(cases[i][2][1], 1)
@@ -124,6 +137,7 @@ styles = isempty(ARGS) ? (:journal, :thesis, :screen) : Tuple(Symbol.(ARGS))
         @test problems(figure, 900 * 25.4 / 96) == []
         @test_throws ArgumentError plot_fit(reference; style=:sans)
         @test_throws ArgumentError plot_fit(reference; yscale=sqrt)
+        @test_throws DomainError plot_fit(fit((p, x) -> p.a .* x, (a=1.0,), XYData([-2.0, -1.0], [1.0, 2.0])); xscale=log10)
         @test_throws DimensionMismatch plot_fit(reference; labels=["a", "b"])
     end
 end

@@ -21,6 +21,8 @@ function _fixed(value, decimals)
 end
 # Two significant digits, for probabilities and ratios.
 _round(value) = Printf.format(Printf.Format("%.2g"), value)
+"""A p-value as it is quoted, with its sign: `= 0.42`, `< 0.001`, `> 0.999`."""
+_probability(p) = p < 1e-3 ? "< 0.001" : p > 1 - 1e-3 ? "> 0.999" : "= $(_round(p))"
 _plain(value) = string(isinteger(value) && abs(value) < 1e6 ? Int(value) : round(value; sigdigits=6))
 
 """`value ± error` as a string."""
@@ -31,8 +33,10 @@ function _quote(value, error)
     return exponent == 0 ? "$(text[1]) ± $(text[2])" : "($(text[1]) ± $(text[2]))e$exponent"
 end
 
-"""An interval with the decimals of the quoted value."""
+"""An interval with the decimals of the quoted value, or those that suit its width if this has no error."""
 function _quote_interval(value, error, (lower, upper))
+    isfinite(error) || (error = minimum(filter(d -> 0 < d < Inf, [value - lower, upper - value]); init=Inf) / 2)
+    isfinite(error) || return "[$(_plain(lower)), $(_plain(upper))]"
     text, exponent = _digits(value, error)
     decimals = length(text) == 1 || !occursin('.', text[2]) ? 0 : length(split(text[2], '.')[2])
     ends = [_fixed(v / exp10(exponent), decimals) for v in (lower, upper)]
@@ -54,8 +58,8 @@ end
 function _goodness(result::FitResult)
     (; chi2, ndf, pvalue, scale) = result
     isnan(chi2) && return ""
-    result.problem.scale_known && return "chi2/ndf = $(_plain(round(chi2; sigdigits=4)))/$ndf" *
-        (isnan(pvalue) ? "" : ", p = $(_round(pvalue))")
+    result.problem.scale_known && return "chi2/ndf = $(Printf.format(Printf.Format("%.4g"), chi2))/$ndf" *
+        (isnan(pvalue) ? "" : ", p $(_probability(pvalue))")
     relative = any(term -> term.noise.scale === :relative, result.problem.terms)
     return "errors estimated from the scatter: " *
         (relative ? "stated ones times " : "sigma_y = ") * "$(round(sqrt(scale); sigdigits=3)), ndf = $ndf"
@@ -90,7 +94,7 @@ function Base.show(io::IO, ::MIME"text/plain", diagnosis::Diagnosis)
     isempty(diagnosis.problems) ? print(io, "No problems found") :
         join(io, [text for (_, text) in diagnosis.problems], "\n")
     any(isfinite, diagnosis.pvalues) || return nothing
-    print(io, "\nResiduals, p-values: ", join(["$name $(isnan(p) ? "-" : _round(p))" for (name, p) in pairs(diagnosis.pvalues)], ", "))
+    print(io, "\nResiduals, p-values: ", join(["$name $(isnan(p) ? "-" : chopprefix(_probability(p), "= "))" for (name, p) in pairs(diagnosis.pvalues)], ", "))
 end
 Base.show(io::IO, diagnosis::Diagnosis) =
     print(io, "Diagnosis(", isempty(diagnosis.problems) ? "no problems" : join(first.(diagnosis.problems), ", "), ")")

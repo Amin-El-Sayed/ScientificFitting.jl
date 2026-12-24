@@ -43,20 +43,23 @@ function _refit(result::FitResult, guess::Vector{Float64}, held)
 end
 
 """
-The line `t -> best fit + t * direction` in the parameters `held`. The others are fitted.
+The line `t -> origin + t * direction` in the parameters `held`. The others are fitted.
 Their start is on the line through the previous point, on the line that is exact for a
-linear model, or at the best fit, whichever has the lowest cost.
+linear model, or at the origin, whichever has the lowest cost. The origin is the best fit or
+a point with the least cost for some of the parameters held.
 """
 struct Line
     result::FitResult
     held::Vector{Int}
+    origin::Vector{Float64}
+    cost::Float64                 # at the origin
     direction::Vector{Float64}
     previous::Vector{Float64}     # direction to the previous point
     limit::Float64                # largest t inside the bounds
 end
 
-function Line(result::FitResult, held, direction)
-    q, C = result.minimum.q, result.minimum.inverse
+function Line(result::FitResult, held, direction, q=result.minimum.q, cost=result.minimum.cost)
+    C = result.minimum.inverse
     full = zeros(length(q))
     full[held] = direction
     others = setdiff(eachindex(q), held)
@@ -68,31 +71,33 @@ function Line(result::FitResult, held, direction)
         d = full[j]
         d > 0 ? (upper[j] - q[j]) / d : d < 0 ? (lower[j] - q[j]) / d : Inf
     end
-    return Line(result, held, full, copy(full), limit)
+    return Line(result, held, q, cost, full, copy(full), limit)
 end
 
-"""Square root of the rise of the profiled cost at `t`, which is proportional to `t` in a linear model."""
+"""
+Square root of the rise of the profiled cost from the origin to `t`, which is proportional to
+`t` in a linear model.
+"""
 function _rise!(line::Line, t)
-    (; result, held) = line
+    (; result, held, origin) = line
     (; lower, upper) = result.problem.parameters
     best = result.minimum
-    alone = zeros(length(best.q))
+    alone = zeros(length(origin))
     alone[held] = line.direction[held]
-    guesses = [clamp.(best.q .+ t .* d, lower, upper) for d in (line.previous, line.direction, alone)]
+    guesses = [clamp.(origin .+ t .* d, lower, upper) for d in (line.previous, line.direction, alone)]
     if all(guess -> isinf(_objective(result.problem, guess)), guesses)
         # The model may still have values here if the other parameters move first.
-        others = setdiff(eachindex(best.q), held)
+        others = setdiff(eachindex(origin), held)
         append!(guesses, [_with(guess, j => clamp(guess[j] + side * best.unit[j], lower[j], upper[j]))
             for guess in guesses for j in others for side in (-1, 1)])
     end
     cost, q = _refit(result, argmin(guess -> _objective(result.problem, guess), guesses), held)
     isfinite(cost) || return cost
-    rise = (cost - best.cost) / result.scale
-    rise > -0.01 || error("the profile found a better fit than the result; fit again with ",
+    cost - best.cost > -0.01result.scale || error("the profile found a better fit than the result; fit again with ",
         "start=$(_expand(result.problem.parameters, q))")
     others = setdiff(eachindex(q), held)
-    line.previous[others] = (q[others] .- best.q[others]) ./ t
-    return sqrt(max(rise, 0.0))
+    line.previous[others] = (q[others] .- origin[others]) ./ t
+    return sqrt(max(cost - line.cost, 0.0) / result.scale)
 end
 
 """The `t` at which the rise reaches `target`; the limit of the line if it does not, `NaN` if refits fail there."""
@@ -170,8 +175,8 @@ estimated, the rise is that of the sum of squares divided by the estimated scale
 
 With two names `x` and `y` are points on the border of the region that contains both
 true values with probability `level`; the ellipse of a linear model has the threshold 5.99
-at 95 %. `points` is rounded up to a multiple of 4. Each point is searched along a ray from the best fit. A region so
-bent that a ray leaves and enters it again is not drawn completely.
+at 95 %. The region is found in slices: at values of `name1` between the ends of its profile, the range
+of `name2`. A side on which the data give no limit is cut off, with a warning.
 """
 function profile(result::FitResult, name::ParameterKey; level::Real=0.95, points::Integer=41)
     _require_success(result)
@@ -199,22 +204,49 @@ end
 function profile(result::FitResult, name1::ParameterKey, name2::ParameterKey; level::Real=0.95, points::Integer=72)
     _require_success(result)
     points >= 8 || throw(DomainError(points, "points must be at least 8"))
-    points = 4cld(points, 4)          # so that there are rays along both axes
     held, threshold = [_free_index(result, name1), _free_index(result, name2)], _threshold(result, level, 2)
     held[1] == held[2] && throw(ArgumentError("a region needs two different parameters"))
-    (; q, unit, inverse, active) = result.minimum
-    # Rays at equal angles in the coordinates in which the region of a linear model is a circle.
-    scaling = any(active[held]) ? Matrix(Diagonal(unit[held])) :
-        cholesky(Symmetric(2result.scale .* inverse[held, held])).L
-    target = sqrt(threshold)
-    border = map(0:(points - 1)) do i
-        # Exactly zero along the axes, so that a ray can follow a bound.
-        ray = scaling * [cospi(2i / points), sinpi(2i / points)]
-        t = _crossing!(Line(result, held, ray), target, target)
-        q[held] .+ t .* ray
+    (; q, cost, unit, inverse, active) = result.minimum
+    names = Tuple(result.problem.parameters.names[result.problem.parameters.free[held]])
+    x_ends, y_ends = [_region_ends(result, j, threshold) for j in held]
+    # Standard error of the second parameter at a fixed value of the first, for the first step.
+    sigma = any(active[held]) ? unit[held[2]] : sqrt(2result.scale / inv(inverse[held, held])[2, 2])
+    slices = cld(points, 2) + 1
+    # Dense near the ends, where the border of an ellipse is steep.
+    positions = [cospi(i / (slices - 1)) for i in 0:(slices - 1)]
+    x = [c > 0 ? q[held[1]] + c * (x_ends[2] - q[held[1]]) : q[held[1]] - c * (x_ends[1] - q[held[1]]) for c in positions]
+    lower, upper = fill(NaN, slices), fill(NaN, slices)
+    for side in (-1, 1)
+        line = Line(result, held[1:1], [side * 1.0])
+        for i in sort(findall(c -> side * c > 0 || c == 0 == side - 1, positions); by=i -> abs(positions[i]))
+            t = abs(x[i] - q[held[1]])
+            rise = t == 0 ? 0.0 : _rise!(line, t)
+            isfinite(rise) || continue
+            origin = t == 0 ? q : clamp.(q .+ t .* line.previous, result.problem.parameters.lower, result.problem.parameters.upper)
+            rest = threshold - rise^2
+            lower[i], upper[i] = map((-1, 1)) do direction
+                rest > 1e-5threshold || return clamp(origin[held[2]], y_ends...)
+                vertical = Line(result, held, [0.0, direction], origin, cost + rise^2 * result.scale)
+                border = origin[held[2]] + direction * _crossing!(vertical, sqrt(rest), sqrt(rest) * sigma)
+                return clamp(border, y_ends...)
+            end
+        end
     end
-    any(p -> any(isnan, p), border) && @warn "some refits for the region did not converge; their points are NaN"
-    push!(border, first(border))
-    names = result.problem.parameters.names[result.problem.parameters.free[held]]
-    return ContourResult(Tuple(names), Tuple(q[held]), first.(border), last.(border), level, threshold)
+    any(isnan, [lower; upper]) && @warn "some refits for the region did not converge; their points are NaN"
+    return ContourResult(names, Tuple(q[held]), [x; reverse(x); x[1]], [upper; reverse(lower); upper[1]], level, threshold)
+end
+
+"""
+Ends of a region in one of its parameters. Without a limit it is cut off five standard errors
+away, or farther, so that the region at 68.3 % still lies inside.
+"""
+function _region_ends(result::FitResult, j, threshold)
+    q, ends = result.minimum.q[j], _profile_interval(result, j, threshold)
+    all(isfinite, ends) && return ends
+    name = result.problem.parameters.names[result.problem.parameters.free[j]]
+    sigma = result.minimum.inverse[j, j] > 0 ? sqrt(2result.scale * result.minimum.inverse[j, j]) : result.minimum.unit[j]
+    inner = _profile_interval(result, j, _threshold(result, 0.683, 2))
+    width = max(5sigma, maximum(1.2abs(e - q) for e in (ends..., inner...) if isfinite(e); init=0.0))
+    any(isinf, ends) && @warn "the data do not limit $name on both sides; the region is cut off there"
+    return map((e, side) -> isfinite(e) ? e : q + side * width, ends, (-1, 1))
 end

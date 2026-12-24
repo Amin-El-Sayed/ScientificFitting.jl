@@ -33,6 +33,13 @@
         result = fit(linear, p0, XYData(x, y; whitening=exponential_whitening(x, 0.03, 0.5)); autodiff)
         @test vcov(result) ≈ inv(A' * (E \ A)) rtol = 1e-6
         @test loglikelihood(result) ≈ logpdf(MvNormal(A * coef(result), Symmetric(E)), y)
+        # The same with an independent error of each point.
+        s = collect(range(0.02, 0.05; length=60))
+        E += Diagonal(s .^ 2)
+        whitening = exponential_whitening(x, 0.03, 0.5; sigma_y=s)
+        result = fit(linear, p0, XYData(x, y; whitening); autodiff)
+        @test vcov(result) ≈ inv(A' * (E \ A)) rtol = 1e-6
+        @test loglikelihood(result) ≈ logpdf(MvNormal(A * coef(result), Symmetric(E)), y)
     end
 
     @testset "correlated prior" begin

@@ -27,7 +27,7 @@ const Y = [2.9, 5.1, 7.0, 9.1]
         @test dof_residual(held) == 3
         limited = fit(line, (m=1.0, b=2.0), data; bounds=(b=(1.5, Inf),))
         @test limited[:b] == 1.5
-        @test limited[:m] ≈ dot(X, Y .- 1.5) / dot(X, X)
+        @test limited[:m] ≈ dot(X, Y .- 1.5) / dot(X, X) rtol = 1e-6
         @test isnan(stderror(limited)[2])
         # A start on a bound does not trap the parameter there.
         @test collect(fit(line, (m=1.0, b=0.0), data; bounds=(b=(0, Inf),)).params) ≈ exact

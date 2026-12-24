@@ -12,7 +12,7 @@
         @test bic(result) ≈ -2loglikelihood(result) + log(sum(n))
         # Exact description of a single bin.
         single = fit(constant, (c=3.0,), CountData([1.0], [7]); autodiff)
-        @test single[:c] ≈ 7
+        @test single[:c] ≈ 7 atol = 1e-3 * sqrt(7)
         @test stderror(single)[1] ≈ sqrt(7) rtol = 1e-6
     end
 

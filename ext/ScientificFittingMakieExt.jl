@@ -3,7 +3,7 @@ module ScientificFittingMakieExt
 using Makie
 using Printf: Printf
 using ScientificFitting
-using ScientificFitting: FitResult, OKABE_ITO, PlotData, SciMLBase, _free_index, _minus, _panel, _plain, _plot_style, _symbol_parts
+using ScientificFitting: FitResult, OKABE_ITO, PlotData, SciMLBase, _free_index, _minus, _panel, _plain, _plot_data, _plot_style, _symbol_parts
 import ScientificFitting: plot_fit, plot_fit!, plot_profile, plot_theme
 
 # Makie counts in units of 0.75 pt.
@@ -13,7 +13,8 @@ const MM = 72 / 25.4 * PT
 _colors(dark) = dark ?
     (background="#111318", ink="#F2F4F5", fit=OKABE_ITO.skyblue, series=(OKABE_ITO.skyblue, OKABE_ITO.orange, OKABE_ITO.green, OKABE_ITO.purple)) :
     (background="#FFFFFF", ink=OKABE_ITO.black, fit=OKABE_ITO.blue, series=(OKABE_ITO.blue, OKABE_ITO.vermillion, OKABE_ITO.green, OKABE_ITO.purple))
-const MARKERS = (:circle, :rect, :utriangle, :diamond)
+# Five markers and four colors: twenty data sets differ.
+const MARKERS = (:circle, :rect, :utriangle, :diamond, :dtriangle)
 const LINESTYLES = (:solid, :dash, :dashdot, :dot)
 
 function plot_theme(style::Symbol=:screen; dark::Bool=false)
@@ -55,21 +56,22 @@ end
 """Tick labels in units of `10^n` with the decimals needed to tell them apart."""
 function _tick_labels(values, n)
     scaled = values ./ exp10(n)
-    decimals = findfirst(d -> all(v -> isapprox(round(v; digits=d), v; atol=1e-6 * maximum(abs, scaled; init=1.0)), scaled), 0:12)
+    close = length(scaled) > 1 ? 1e-3 * minimum(abs, diff(scaled)) : 1e-6 * maximum(abs, scaled; init=1.0)
+    decimals = findfirst(d -> all(v -> abs(round(v; digits=d) - v) <= close, scaled), 0:12)
     format = Printf.Format("%.$(something(decimals, 1) - 1)f")
     return [_minus(Printf.format(format, v + 0.0)) for v in scaled]
 end
-_linear_ticks(count) = WilkinsonTicks(count; k_min=min(3, count), k_max=count + 1)
+_linear_ticks(count) = WilkinsonTicks(count; k_min=count > 3 ? 3 : 2, k_max=count + 1)
 
 _width(text, size) = widths(Makie.text_bb(text, Makie.to_font(Makie.current_default_theme().fonts.regular[]), size))[1]
 
 """As many ticks as fit side by side with a gap of one text height."""
 function _horizontal_ticks((lo, hi), n, width, size)
-    for count in 8:-1:4
+    for count in 8:-1:3
         labels = _tick_labels(Makie.get_tickvalues(_linear_ticks(count), identity, lo, hi), n)
         length(labels) * (maximum(l -> _width(l, 0.9size), labels) + size) <= width && return _linear_ticks(count)
     end
-    return _linear_ticks(3)
+    return _linear_ticks(2)
 end
 
 """Powers of ten, or 1, 2, 5 between them if the axis covers less than two decades."""
@@ -136,13 +138,15 @@ function _draw_fit(position, result, canvas; dataset=eachindex(result.problem.da
     names = something(labels, length(sets) == 1 ? ["Data"] : ["Data $i" for i in sets])
     length(names) == length(sets) ||
         throw(DimensionMismatch("$(length(names)) labels for $(length(sets)) data sets"))
-    data = [PlotData(result, i; level=something(level, 0.95), xlims, logx=xscale === log10) for i in sets]
+    data = _plot_data(result, sets; level=something(level, 0.95), xlims, logx=xscale === log10)
     pulls = residuals && any(d -> d.pulls !== nothing, data)
-    text, bin = style.text * PT, first(data).bin
+    text, bin = style.text * PT, all(d -> d.bin !== nothing, data) ? data[1].bin : nothing
     label = something(ylabel, bin === nothing ? "y" : "Events per $(_plain(round(bin; sigdigits=3)))" * (isempty(xunit) ? "" : " $xunit"))
 
     x_limits = _limits(reduce(vcat, [[d.curve_x; d.x .- something(d.sigma_x, 0); d.x .+ something(d.sigma_x, 0)] for d in data]), xscale)
-    y_limits = _limits(reduce(vcat, [[d.curve; something(d.lower, d.curve); something(d.upper, d.curve); d.y .- something(d.sigma_y, 0); d.y .+ something(d.sigma_y, 0); d.y] for d in data]), yscale)
+    # A band or an error bar that reaches zero has no lower end on a logarithmic axis, so the points decide.
+    above = yscale === identity ? -Inf : minimum(minimum(filter(>(0), d.y); init=Inf) for d in data)
+    y_limits = _limits(filter(>=(above), reduce(vcat, [[d.curve; something(d.lower, d.curve); something(d.upper, d.curve); d.y .- something(d.sigma_y, 0); d.y .+ something(d.sigma_y, 0); d.y] for d in data])), yscale)
     all(d -> d.bin !== nothing, data) && yscale === identity && (y_limits = (0.0, y_limits[2]))
     nx, ny = xscale === identity ? _exponent(x_limits...) : 0, yscale === identity ? _exponent(y_limits...) : 0
 
@@ -159,20 +163,21 @@ function _draw_fit(position, result, canvas; dataset=eachindex(result.problem.da
     limits!(axis, x_limits..., y_limits...)
 
     entries, entry_labels = Any[], Any[]
-    lowest = yscale === identity ? -Inf : y_limits[1]
+    # Below a logarithmic axis, where it is not seen.
+    lowest = yscale === identity ? -Inf : 1e-3y_limits[1]
     ok = SciMLBase.successful_retcode(result)
     for (i, d) in enumerate(data)
-        k = mod1(i, length(MARKERS))
-        color = length(data) == 1 ? colors.fit : colors.series[k]
+        k, c = mod1(i, length(MARKERS)), mod1(i, length(LINESTYLES))
+        color = length(data) == 1 ? colors.fit : colors.series[c]
         ink = length(data) == 1 ? colors.ink : color
         band = nothing
-        if level !== nothing && d.lower !== nothing
+        if level !== nothing && d.lower !== nothing && any(isfinite, d.lower)
             band = band!(axis, d.curve_x, max.(d.lower, lowest), max.(d.upper, lowest); color=(color, 0.25))
         end
         crowded = length(d.x) * style.marker * PT > 2.5axis_width
         draw_points() = _points!(axis, d.x, max.(d.y, lowest), d.sigma_x, d.sigma_y, lowest, ink, k, style, crowded)
         crowded && draw_points()
-        curve = lines!(axis, d.curve_x, max.(d.curve, lowest); color, linestyle=length(data) == 1 ? :solid : LINESTYLES[k])
+        curve = lines!(axis, d.curve_x, max.(d.curve, lowest); color, linestyle=length(data) == 1 ? :solid : LINESTYLES[c])
         crowded || draw_points()
         if length(data) == 1
             append!(entries, [MarkerElement(; color=ink, marker=MARKERS[k], markersize=style.marker * PT), curve]), append!(entry_labels, Any[names[i], ok ? "Fit" : "Fit (failed)"])
@@ -193,8 +198,8 @@ function _draw_fit(position, result, canvas; dataset=eachindex(result.problem.da
         hlines!(pull_axis, 0; color=colors.fit, linewidth=1.2style.axis * PT)
         for (i, d) in enumerate(data)
             d.pulls === nothing && continue
-            k = mod1(i, length(MARKERS))
-            _points!(pull_axis, d.x, d.pulls, nothing, nothing, -Inf, length(data) == 1 ? colors.ink : colors.series[k], k, style,
+            _points!(pull_axis, d.x, d.pulls, nothing, nothing, -Inf,
+                length(data) == 1 ? colors.ink : colors.series[mod1(i, length(LINESTYLES))], mod1(i, length(MARKERS)), style,
                 length(d.x) * style.marker * PT > 2.5axis_width)
         end
         limits!(pull_axis, x_limits..., -range, range)
@@ -273,20 +278,21 @@ end
 
 function plot_profile(result::FitResult, name; level::Real=0.95, style::Symbol=:screen, width=nothing, dark::Bool=false, labels=nothing)
     return _profile_figure(style, width, dark) do figure, canvas
-        handles = _draw_curve(figure[2, 1], result, name, level, canvas, _profile_labels(result, labels), canvas.style.aspect * canvas.width)
-        text = canvas.style.text * PT
-        entries = ["Profile", "Parabola", "$(_plain(100level)) % interval"]
-        Legend(figure[1, 1], handles, entries; nbanks=_banks(entries, text, canvas.width - 6text))
+        handles = _draw_curve(figure[2, 1], result, name, level, canvas, _profile_labels(result, labels), canvas.width, canvas.style.aspect * canvas.width)
+        _profile_legend(figure, handles, canvas)
     end
 end
 
 function plot_profile(result::FitResult, name1, name2; level::Real=0.95, style::Symbol=:screen, width=nothing, dark::Bool=false, labels=nothing)
     return _profile_figure(style, width, dark) do figure, canvas
-        handles = _draw_region(figure[2, 1], result, name1, name2, level, canvas, _profile_labels(result, labels), 0.75canvas.width)
-        text = canvas.style.text * PT
-        entries = ["Best fit", "68.3 % region", "$(_plain(100level)) % region", "Ellipses"]
-        Legend(figure[1, 1], handles, entries; nbanks=_banks(entries, text, canvas.width - 6text))
+        handles = _draw_region(figure[2, 1], result, name1, name2, level, canvas, _profile_labels(result, labels), canvas.width, 0.75canvas.width)
+        _profile_legend(figure, handles, canvas)
     end
+end
+
+function _profile_legend(figure, handles, canvas)
+    text, entries = canvas.style.text * PT, last.(handles)
+    Legend(figure[1, 1], first.(handles), entries; nbanks=_banks(entries, text, canvas.width - 6text))
 end
 
 function plot_profile(result::FitResult; level::Real=0.95, style::Symbol=:screen, width=nothing, dark::Bool=false, labels=nothing)
@@ -297,12 +303,12 @@ function plot_profile(result::FitResult; level::Real=0.95, style::Symbol=:screen
     return _profile_figure(style, width, dark) do figure, canvas
         k = length(names)
         text = canvas.style.text * PT
-        height = 0.8 * (canvas.width - 6text) / k
+        width = (canvas.width - 6text) / k
         titles = _profile_labels(result, labels)
         axes = Matrix{Any}(nothing, k, k)
         for i in 1:k, j in 1:i
-            i == j ? _draw_curve(figure[i, j], result, keys[i], level, canvas, titles, height; count=3) :
-                _draw_region(figure[i, j], result, keys[j], keys[i], level, canvas, titles, height; count=3, points=60)
+            i == j ? _draw_curve(figure[i, j], result, keys[i], level, canvas, titles, width, 0.8width; count=3) :
+                _draw_region(figure[i, j], result, keys[j], keys[i], level, canvas, titles, width, 0.8width; count=3, points=60)
             axis = content(figure[i, j])
             axes[i, j] = axis
             i < k && hidexdecorations!(axis; ticks=false, grid=false)
@@ -317,19 +323,28 @@ function plot_profile(result::FitResult; level::Real=0.95, style::Symbol=:screen
     end
 end
 
-function _axis(position, x_limits, y_limits, xname, yname, height, count)
+function _axis(position, x_limits, y_limits, xname, yname, width, height, count, text)
     nx, ny = _exponent(x_limits...), _exponent(y_limits...)
+    xticks = _horizontal_ticks(x_limits, nx, width - text, text)
+    if count < 5
+        # In a matrix a label that sticks out would run into that of the next axis.
+        lo, hi = x_limits
+        values = Makie.get_tickvalues(xticks, identity, lo, hi)
+        margin = (maximum(l -> _width(l, 0.9text), _tick_labels(values, nx)) / 2 - 0.2text) / width * (hi - lo)
+        xticks = filter(v -> lo + margin <= v <= hi - margin, values)
+    end
     return Axis(position; height, xlabel=_with_power(xname, nx), ylabel=_with_power(yname, ny),
-        xticks=_linear_ticks(count), yticks=_linear_ticks(count),
+        xticks, yticks=_linear_ticks(count),
         xtickformat=values -> _tick_labels(values, nx), ytickformat=values -> _tick_labels(values, ny))
 end
 _with_power(name, n) = n == 0 ? name : rich(name, " (", _power(n), ")")
 
-function _draw_curve(position, result, name, level, canvas, labels, height; count=5)
+"""Draws the profile; returns the lines with their names in the legend."""
+function _draw_curve(position, result, name, level, canvas, labels, width, height; count=5)
     (; style, colors) = canvas
     curve = profile(result, name; level)
     top = 1.6curve.threshold
-    axis = _axis(position, extrema(curve.values), (0.0, top), labels[curve.name], rich("Δ(−2 ln ", rich("L"; font=:italic), ")"), height, count)
+    axis = _axis(position, extrema(curve.values), (0.0, top), labels[curve.name], rich("Δ(−2 ln ", rich("L"; font=:italic), ")"), width, height, count, style.text * PT)
     lo, hi = clamp.(curve.interval, extrema(curve.values)...)
     interval = vspan!(axis, lo, hi; color=(colors.fit, 0.2))
     hlines!(axis, curve.threshold; color=colors.ink, linewidth=style.axis * PT, linestyle=:dot)
@@ -337,11 +352,12 @@ function _draw_curve(position, result, name, level, canvas, labels, height; coun
     parabola = lines!(axis, curve.values, ((curve.values .- curve.best) ./ sigma) .^ 2; color=colors.ink, linestyle=:dash, linewidth=0.7style.line * PT)
     line = lines!(axis, curve.values, curve.rise; color=colors.fit)
     limits!(axis, extrema(curve.values)..., 0, top)
-    return [line, parabola, interval]
+    handles = [line => "Profile", parabola => "Parabola", interval => "$(_plain(100level)) % interval"]
+    return isfinite(sigma) ? handles : handles[[1, 3]]
 end
 _position(result, name) = result.problem.parameters.free[_free_index(result, name)]
 
-function _draw_region(position, result, name1, name2, level, canvas, labels, height; count=5, points=144)
+function _draw_region(position, result, name1, name2, level, canvas, labels, width, height; count=5, points=144)
     (; style, colors) = canvas
     outer, inner = profile(result, name1, name2; level, points), profile(result, name1, name2; level=0.683, points)
     held = [_position(result, name1), _position(result, name2)]
@@ -354,7 +370,7 @@ function _draw_region(position, result, name1, name2, level, canvas, labels, hei
     end
     x_limits = _limits([outer.x; ellipses[2][1]], identity)
     y_limits = _limits([outer.y; ellipses[2][2]], identity)
-    axis = _axis(position, x_limits, y_limits, labels[outer.names[1]], labels[outer.names[2]], height, count)
+    axis = _axis(position, x_limits, y_limits, labels[outer.names[1]], labels[outer.names[2]], width, height, count, style.text * PT)
     fills = map(((outer, 0.2), (inner, 0.45))) do (region, alpha)
         border = [Point2f(x, y) for (x, y) in zip(region.x, region.y) if isfinite(x) && isfinite(y)]
         poly!(axis, border; color=(colors.fit, alpha), strokecolor=colors.fit, strokewidth=0.7style.line * PT)
@@ -362,7 +378,8 @@ function _draw_region(position, result, name1, name2, level, canvas, labels, hei
     dashed = [lines!(axis, x, y; color=colors.ink, linestyle=:dash, linewidth=0.7style.line * PT) for (x, y) in ellipses]
     best = scatter!(axis, [outer.best[1]], [outer.best[2]]; color=colors.ink, marker=:cross)
     limits!(axis, x_limits..., y_limits...)
-    return [best, fills[2], fills[1], dashed[1]]
+    handles = [best => "Best fit", fills[2] => "68.3 % region", fills[1] => "$(_plain(100level)) % region", dashed[1] => "Ellipses"]
+    return all(isfinite, C) ? handles : handles[1:3]
 end
 
 end

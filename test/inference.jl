@@ -69,7 +69,7 @@ end
     @test curve.rise ≈ chi2.(curve.values) .- result.chi2 atol = 1e-6
     region = profile(result, :A, :tau)
     Q(A, tau) = sum(abs2, data .- A .* exp.(-t ./ tau)) / 0.4^2 - result.chi2
-    @test Q.(region.x, region.y) ≈ fill(quantile(Chisq(2), 0.95), 73) rtol = 1e-5
+    @test all(q -> isapprox(q, quantile(Chisq(2), 0.95); rtol=1e-5), Q.(region.x, region.y))
 
     # A bound inside the interval is its end; without one a time constant can be unlimited.
     bounded = fit(decay, (A=4.0, tau=1.9), XYData(t, data; sigma_y=0.4); bounds=(tau=(1.8, 5),), autodiff)
@@ -158,10 +158,36 @@ end
         for names in ((:a, :b), (:b, :a)), points in (8, 41)
             region = profile(resting, names...; points)
             as, bs = names[1] === :a ? (region.x, region.y) : (region.y, region.x)
-            corners = as[abs.(bs) .< 1e-9]
-            @test collect(extrema(corners)) ≈ [a - half, a + half] rtol = 1e-6
+            joint = [sum(abs2, (z .- a .* x .- b) ./ 0.3) for (a, b) in zip(as, bs)] .- Q(a)
+            @test all((joint .< limit * (1 + 1e-5)) .& ((abs.(bs) .< 1e-9) .| isapprox.(joint, limit; rtol=1e-5)))
+            # At one of its ends in a the region touches the bound of b.
+            @test (sign > 0 ? minimum(as) : maximum(as)) ≈ a - sign * half rtol = 1e-6
         end
         @test isnan(predict(resting, 5.0; interval=:confidence).upper)
+    end
+end
+
+@testset "bent and open regions, $(nameof(typeof(autodiff)))" for autodiff in MODES
+    # V is linear, so its range at a given K is known. The region bends from small V and K to
+    # large ones; for the larger errors K has no upper limit.
+    x = [0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2]
+    y = [0.09, 0.13, 0.26, 0.31, 0.47, 0.55, 0.68]
+    curve(p, x) = @. p.V * x / (p.K + x)
+    Q(V, K, sigma) = sum(abs2, (y .- V .* x ./ (K .+ x)) ./ sigma)
+    limit = quantile(Chisq(2), 0.95)
+    for sigma in (0.02, 0.15)
+        result = fit(curve, (V=1.0, K=0.5), XYData(x, y; sigma_y=sigma); bounds=(K=(0, Inf),), autodiff)
+        region = sigma == 0.02 ? profile(result, :K, :V) : @test_logs (:warn,) match_mode = :any profile(result, :K, :V)
+        rise = Q.(region.y, region.x, sigma) .- result.chi2
+        # K and V have no upper limit for the larger errors; the region is cut off there.
+        cut = (region.x .== maximum(region.x)) .| (region.y .== maximum(region.y))
+        @test all(r -> isapprox(r, limit; rtol=1e-5), rise[.!cut])
+        @test all(rise[cut] .<= limit * (1 + 1e-5))
+        inner = profile(result, :K, :V; level=0.683)
+        @test maximum(inner.x) < maximum(region.x)
+        ends = [k for k in range(0, maximum(region.x); length=100_001) if
+            (g = x ./ (k .+ x); sum(abs2, y .- (g'y / g'g) .* g) / sigma^2 - result.chi2 <= limit)]
+        @test collect(extrema(region.x)) ≈ collect(extrema(ends)) atol = 1e-3
     end
 end
 

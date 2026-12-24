@@ -2,7 +2,7 @@
     confint(result; level=0.95, method=:profile)
     confint(result, name; level=0.95, method=:profile) -> (lower, upper)
 
-Confidence intervals of all parameters, or of one.
+Confidence intervals of all parameters, in the form of `p0`, or of one.
 
 `:profile` contains all values at which `-2 log L`, minimized over the other
 parameters, exceeds its minimum by less than the threshold: 1 at 68.3 %, 3.84 at 95 %.
@@ -10,7 +10,7 @@ It need not be symmetric. An end is infinite if the data give no limit on that s
 to the bound if the parameter has one inside the interval. The search goes outwards from
 the best fit and can step over a narrow excluded range; a time constant, which must not
 become negative, therefore needs `bounds=(tau=(0, Inf),)`. `:hessian` is the symmetric
-interval from [`stderror`](@ref); it is the same for linear models with Gaussian errors
+interval from `stderror`; it is the same for linear models with Gaussian errors
 and an approximation for all others.
 
 The other parameters are refitted starting from the neighbouring point. If they have a
@@ -30,12 +30,12 @@ confint(result::FitResult, name::ParameterKey; level::Real=0.95, method::Symbol=
 function _each_parameter(interval, parameters::Parameters)
     intervals = fill((NaN, NaN), length(parameters.names))
     intervals[parameters.free] = map(interval, eachindex(parameters.free))
-    return intervals
+    return parameters.shape(intervals)
 end
 
 function _confint(result::FitResult, j, level, method)
     method in (:profile, :hessian) || throw(ArgumentError(
-        "method must be :profile or :hessian; for the bootstrap use confint(parametric_bootstrap(result))"))
+        "method must be :profile or :hessian; the result of a bootstrap has its own confint"))
     _require_success(result)
     threshold = _threshold(result, level, 1)
     method === :profile && return _profile_interval(result, j, threshold)

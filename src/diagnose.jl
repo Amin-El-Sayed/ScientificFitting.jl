@@ -47,14 +47,14 @@ function diagnose(result::FitResult)
     end
     size = result.pvalue
     size < ALARM / 2 && push!(problems, :residuals_large =>
-        "chi2/ndf = $(_round(result.chi2 / result.ndf)) is too large (p = $(_round(size))): the model is wrong or the uncertainties are too small")
+        "chi2/ndf = $(_round(result.chi2 / result.ndf)) is too large (p $(_probability(size))): the model is wrong or the uncertainties are too small")
     size > 1 - ALARM / 2 && push!(problems, :residuals_small =>
-        "chi2/ndf = $(_round(result.chi2 / result.ndf)) is too small (1 - p = $(_round(1 - size))): the uncertainties are too large")
+        "chi2/ndf = $(_round(result.chi2 / result.ndf)) is too small (p $(_probability(size))): the uncertainties are too large")
     order, outlier, where_ = _residual_checks(result)
     order < ALARM && push!(problems, :residuals_ordered =>
-        "neighboring points deviate in the same direction (p = $(_round(order))): the model may have the wrong shape")
+        "neighboring points deviate in the same direction (p $(_probability(order))): the model may have the wrong shape")
     outlier < ALARM && push!(problems, :outlier =>
-        "$where_ lies too far from the fit compared with the others (p = $(_round(outlier)))")
+        "$where_ lies too far from the fit compared with the others (p $(_probability(outlier)))")
     return Diagnosis(problems, (; size, order, outlier))
 end
 
@@ -130,31 +130,40 @@ _order(term::PoissonTerm) = term.mean isa IntegralMean ? collect(eachindex(term.
 _order(term::PriorTerm) = Int[]
 _order(x::Vector) = x isa Vector{Float64} ? sortperm(x) : Int[]
 
-"""Sum over pairs of points, weighted by `exp(-distance / (n / 10))`: large if neighbors deviate alike."""
-function _neighbor_sum(w, order)
-    decay = exp(-1 / max(1, length(order) / 10))
-    memory = total = 0.0
-    for i in order
-        total += memory * w[i]
-        memory = decay * (memory + w[i])
+"""
+Sum over pairs of points, weighted by `exp(-distance / reach)`, over its standard deviation
+for independent points. Large if neighbors deviate alike.
+"""
+function _neighbor_sum(checks::ResidualMap, w, reach)
+    total = variance = 0.0
+    for (rows, order) in zip(checks.rows, checks.orders)
+        decay = exp(-1 / reach(length(order)))
+        memory = spread = 0.0
+        for i in rows[order]
+            total += memory * w[i]
+            variance += spread
+            memory, spread = decay * (memory + w[i]), decay^2 * (spread + 1)
+        end
     end
-    return total
+    return total / sqrt(max(variance, 1.0))
 end
+
+# A long reach finds a wrong shape, a short one waves, which cancel over longer distances.
+_order_statistic(checks::ResidualMap, w) = max(_neighbor_sum(checks, w, n -> max(1, n / 10)), _neighbor_sum(checks, w, n -> 2))
 
 """Probabilities of the order of the residuals and of the largest one, and which that is."""
 function _residual_checks(result::FitResult)
     checks = ResidualMap(result)
     (checks === nothing || result.ndf < 2) && return NaN, NaN, ""
-    order_of(w) = sum(((rows, order),) -> _neighbor_sum(view(w, rows), order), zip(checks.rows, checks.orders))
     w = checks(reduce(vcat, [_pull(term, result.values) for term in checks.terms]))
-    order, (outlier, worst) = order_of(w), findmax(abs, w)
+    order, (outlier, worst) = _order_statistic(checks, w), findmax(abs, w)
     # A fixed seed gives the same answer for the same fit.
     rng = Xoshiro(0)
     simulate = [_simulator(term, result.values, result.scale) for term in checks.terms]
     above = [0, 0]
     for _ in 1:SIMULATIONS
         z = checks(reduce(vcat, [_pull(draw(rng), result.values) for draw in simulate]))
-        above .+= (order_of(z) >= order, maximum(abs, z) >= outlier)
+        above .+= (_order_statistic(checks, z) >= order, maximum(abs, z) >= outlier)
     end
     p = (above .+ 1) ./ (SIMULATIONS + 1)
     sorted = any(!isempty, checks.orders)

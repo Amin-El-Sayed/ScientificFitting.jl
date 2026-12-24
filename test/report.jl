@@ -34,6 +34,13 @@ end
     end
 end
 
+@testset "waves in many points are found" begin
+    # Neighbors deviate alike, but over a tenth of all points the waves cancel.
+    x = collect(0:299) ./ 6
+    y = 0.05 .* sin.(2π .* x ./ 1.7) .+ 0.05 .* randn(Xoshiro(1), 300)
+    @test codes(diagnose(fit(straight, start, XYData(x, y; sigma_y=0.061)))) == [:residuals_ordered]
+end
+
 @testset "size of the residuals and bounds" begin
     x = collect(1.0:30)
     y = 2 .* x .+ quantile.(Normal(), ((1:30) .- 0.5) ./ 30)[randperm(Xoshiro(2), 30)]
@@ -67,6 +74,10 @@ end
     end
     @test ScientificFitting._quote_interval(4.8112, 0.3968, (4.0454, 5.6874)) == "[4.05, 5.69]"
     @test ScientificFitting._quote_interval(1.2345e-9, 3.4e-11, (1.1668e-9, Inf)) == "[1.167, Inf]e-9"
+    # A parameter at its bound has no error, but its limit counts.
+    @test ScientificFitting._quote_interval(0.0, NaN, (0.0, 0.0367722)) == "[0.000, 0.037]"
+    @test ScientificFitting._quote_interval(1.95, NaN, (1.8896, 1.95)) == "[1.890, 1.950]"
+    @test ScientificFitting._quote_interval(1.95, NaN, (-Inf, 1.95)) == "[-Inf, 1.95]"
 end
 
 @testset "display and report for every kind of data" begin
