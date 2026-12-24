@@ -185,8 +185,10 @@ const FUNCTIONS = Dict{String, Any}("fit" => run_fit, "intervals" => run_interva
         ("EventData", get("y"), none, pydict(domain=none)), ("CustomCost", get("cost"), 3, pydict())]
     @compile_workload begin
         for data in datasets, bounds in (pylist(), pylist([("b", -5.0, 50.0)]))
-            result, _ = run("fit", pylist([get(data[1] == "EventData" ? "density" : "line")]), names, get("start"), pylist([pytuple(data)]), bounds, pylist(), pylist(), 500)
+            result, values = run("fit", pylist([get(data[1] == "EventData" ? "density" : "line")]), names, get("start"), pylist([pytuple(data)]), bounds, pylist(), pylist(), 500)
+            get("np").array(values["covariance"])
             run("intervals", result, none, 0.95, "profile")
+            run("intervals", result, "a", 0.95, "profile")
             data[1] == "CustomCost" && continue
             run("report", result, 0.95)
             run("diagnose", result)
