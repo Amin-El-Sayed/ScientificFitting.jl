@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scientificfitting"
-version = "0.5.0.dev0"
+version = "0.5.0"
 description = "Fit curves to measured data and quote reliable uncertainties"
 readme = "README.md"
 authors = [{name = "Amin El Sayed"}]

@@ -14,6 +14,6 @@ from ._data import (CountData, CustomCost, EventData, HistogramData, Prior, Whit
                     exponential_whitening)
 from ._fit import Bootstrap, Diagnosis, Result, fit
 
-__version__ = "0.5.0.dev0"
+__version__ = "0.5.0"
 __all__ = ["Bootstrap", "CountData", "CustomCost", "Diagnosis", "EventData", "HistogramData", "Prior",
            "Result", "WhiteningOperator", "XYData", "exponential_whitening", "fit"]
