@@ -15,24 +15,23 @@ result = fit((p, x) -> p.m .* x .+ p.b, (m=1.0, b=0.0), XYData(x, U; sigma_y=0.1
 plot_fit(result; xlabel="Position", xunit="mm", ylabel="Voltage", yunit="V")
 ```
 
-**The data** may have errors in ``y`` and in ``x``, a covariance matrix, or errors relative to the
-model. They may be counts, histograms, or single events. Several data sets can share parameters.
-
-**The result** has standard errors, a goodness-of-fit test, intervals from the profile likelihood,
-confidence regions, prediction bands, and a check of the residuals.
-
-**The figures** have the size and the fonts of a journal column, a thesis, or a screen.
+- **Data**: errors in ``y`` and ``x``, covariance matrices, counts, histograms, single events, several data
+  sets with shared parameters.
+- **Results**: standard errors, goodness of fit, profile-likelihood intervals and regions, bands, and a check
+  of the residuals.
+- **Figures**: in the size and the fonts of a journal column, a thesis, or a screen.
 
 The same functions exist [in Python](python.md).
 
 ## Where to go
 
-- [Quickstart](quickstart.md): from the installation to a finished figure.
-- [Which fit?](choosing.md): how to describe your data.
-- [Reading a result](results.md): what the numbers say and what to do about a bad fit.
-- [Statistics](statistics.md): the theory, derived once with one example.
-- Examples: complete analyses, from [errors in both coordinates](examples/xy_errors.md) to a
-  [mass spectrum](examples/mass_spectrum.md).
+| | |
+|:--|:--|
+| [Quickstart](quickstart.md) | from the installation to a finished figure |
+| [Which fit?](choosing.md) | how to describe your data |
+| [Reading a result](results.md) | what the numbers say, and what to do about a bad fit |
+| Examples | complete analyses, from [errors in both coordinates](examples/xy_errors.md) to a [mass spectrum](examples/mass_spectrum.md) |
+| [Statistics](statistics.md) | the theory, step by step with one example |
 
 ## Place in the ecosystem
 

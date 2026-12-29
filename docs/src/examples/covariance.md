@@ -37,7 +37,7 @@ plot_fit(result; xlabel="Time", xunit="s", ylabel="Voltage", yunit="V")
 
 The error bars show the total error of each reading, 0.039 V. The correlation is visible in the
 lower panel, where several neighbors in a row lie on the same side of zero. With this
-covariance matrix such runs are expected. [Theory](../statistics.md#Correlated-errors) explains
+covariance matrix such runs are expected. [Theory](../statistics_data.md#Correlated-errors) explains
 how the fit uses the matrix.
 
 For your own instrument, record the baseline without a signal for a time much longer than

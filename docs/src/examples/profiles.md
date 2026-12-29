@@ -23,7 +23,7 @@ result = fit(response, start, data; bounds=positive, priors=Prior(:c, 0.10, 0.08
 ```
 
 `bounds` keeps ``A`` and ``\tau`` positive. The [`Prior`](@ref) enters the fit like one more data
-point, here a measurement of ``c`` ([theory](../statistics.md#Prior-knowledge)).
+point, here a measurement of ``c`` ([theory](../statistics_data.md#Prior-knowledge)).
 
 ```@example profiles
 plot_fit(result; xlabel="Time", xunit="s", ylabel="Voltage", yunit="V")
