@@ -28,8 +28,8 @@ The treatment of uncertainties and the reports were inspired by
 
 ## Use of AI
 
-Large parts of the code, the tests and this documentation were written with AI tools, among them Claude (Anthropic), under the
-direction of the author, who approves every release. The tests compare with certified references, closed solutions and
+Large parts of the code, the tests and this documentation were written with AI coding agents, OpenAI Codex for the early
+versions and Claude Code since then, under the direction of the author, who approves every release. The tests compare with certified references, closed solutions and
 other programs, as described under [Validation](validation.md).
 
 ## Citation and license

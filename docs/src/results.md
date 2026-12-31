@@ -1,8 +1,6 @@
 # Reading a result
 
-## In this order
-
-1. **Did it converge?** `result` says so in the first line. If not, the numbers mean nothing.
+1. **Did it converge?** The first line of `result` says so. If not, the numbers mean nothing.
 2. **Does the curve describe the data?** Look at the plot and call `diagnose(result)`.
 3. **What are the parameters?** Only now.
 
@@ -11,16 +9,17 @@
 | | |
 |:--|:--|
 | Standard error, 68 % | `stderror(result)`, shown as `±` |
-| Interval, 95 % | `confint(result, :tau)` |
-| Derived quantity | variance ``\nabla g^T\,\Sigma\,\nabla g`` with `vcov(result)`, or use it as parameter of the model |
-| Limit, one-sided 95 % | the upper end of `confint(result, :A; level=0.90)` |
+| Interval, 95 % | `confint(result, :tau)`. Quote both ends if it is not symmetric |
+| Limit, one-sided 95 % | the upper end of `confint(result, :A; level=0.90)`, which leaves 5 % on each side |
 | Goodness of fit | `result.chi2`, `result.ndf`, `result.pvalue` |
+| Everything | `fit_report(result)` |
 
-If the interval is not symmetric around the best value, quote both ends. `plot_profile(result, :tau)` shows the
-reason. In a publication also state how the uncertainties of the data were obtained, and
-the correlation of parameters that others will combine.
+In a publication also state how the uncertainties of the data were obtained, and
+the correlations, from `vcov(result)`, of parameters that others will combine.
 
-`fit_report(result)` prints everything at once.
+For a quantity computed from several parameters, the errors of the parameters are not enough, because the parameters are
+correlated. The simplest way is to make the quantity a parameter of the model, as in
+[Photoelectric effect](examples/photoelectric.md#The-threshold-frequency).
 
 ## What `diagnose` finds
 
@@ -37,32 +36,30 @@ diagnose(result)
 plot_fit(result)
 ```
 
-``\chi^2`` alone leaves it open (p = 0.02), but the points form an arc: a line is the wrong model.
+The points form an arc, so a line is the wrong model.
 
-| Finding | Usual reason | What to do |
+| Message | Usual reason | What to do |
 |:--|:--|:--|
-| `:residuals_large` | wrong model, or uncertainties too small | Look for a pattern in the pulls. If there is none, check the uncertainties |
-| `:residuals_small` | uncertainties too large, or a common error stated for each point | Put the common part into `cov_y` |
-| `:residuals_ordered` | wrong shape of the model, drift | Extend the model, check the order of the measurement |
-| `:outlier` | misreading, disturbance | Check the record. Never remove a point only because it lies far away |
-| `:at_bound` | the data prefer a value beyond the bound | Is the bound right? Quote a limit |
-| `:not_converged` | see below | |
+| chi2/ndf is too large | wrong model, or uncertainties too small | Look for a pattern in the pulls. If there is none, check the uncertainties |
+| chi2/ndf is too small | uncertainties too large, or a common error stated for each point | Check the uncertainties. Put a common part into `cov_y` |
+| neighboring points deviate in the same direction | wrong shape of the model, drift | Extend the model, check the order of the measurement |
+| a point lies too far from the fit | misreading, disturbance | Check the record. Never remove a point only because it lies far away |
+| a parameter rests on its bound | the data prefer a value beyond the bound | Is the bound right? Quote a limit |
 
-Each check gives a false alarm in 2 % of the correct fits. No finding does not prove that the model is right.
+Each check gives a false alarm in 2 % of the correct fits. In programs use the codes in `diagnose(result).problems`, see [`diagnose`](@ref).
 
 ## The fit failed
 
 `result.message` gives the reason.
 
-- **The data do not determine a parameter.** Two parameters have the same effect, such as `a` and `b` in
-  `a * b * x`, or the data do not reach the region where the parameter matters. Hold one of them with `fixed`, or
-  measure there.
-- **No minimum found.** Compare the curve of the starting values with the data. In most cases they are far off.
-- **The derivatives are not finite.** The model leaves its domain, as with the logarithm of a negative number.
-  Set `bounds`, or fit `log(tau)`.
+| Reason | What to do |
+|:--|:--|
+| No minimum found | Plot the model with the starting values over the data. In most cases they are far off |
+| The data do not determine a parameter | Two parameters do the same, such as `a` and `b` in `a * b * x`, or the data do not reach the region where one matters. Hold one with `fixed`, or measure there |
+| The derivatives are not finite | The model leaves its domain, such as the logarithm of a negative number. Set `bounds` |
 
 ## Large correlations
 
-A correlation close to ±1 is not an error. It says that the data fix a combination of two parameters better
-than each of them. Often another form of the model separates them: fit the
-value of a line at the center of the data instead of at zero, or the area of a peak instead of its height.
+A correlation close to ±1 is not an error. The data fix a combination of two parameters better than each
+of them. Often another form of the model separates them: the value of a line at the center of the data instead of at
+zero, or the area of a peak instead of its height.

@@ -22,7 +22,7 @@ plot_fit(result; xlabel="Time", xunit="min", ylabel="Counts in 10 s")
 
 `CountData` takes the numbers as they were counted, without errors. The model returns the
 expected count ``\mu`` for each window, and the Poisson distribution tells how far a count
-scatters around it. [Theory](../statistics.md#Counts-and-histograms) shows the likelihood. The
+scatters around it. [Theory](../statistics_data.md#Counts-and-histograms) shows the likelihood. The
 bars ``\pm\sqrt n`` in the plot are a guide for the eye, the fit does not use them.
 
 If the windows have different lengths, multiply the rate by the length inside the model. Never

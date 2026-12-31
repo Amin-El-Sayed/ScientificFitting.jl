@@ -24,7 +24,8 @@ pages = [
         "Mass spectrum" => "examples/mass_spectrum.md",
     ],
     "Theory" => [
-        "Statistics" => "statistics.md",
+        "Statistics of a fit" => "statistics.md",
+        "Statistics of the data" => "statistics_data.md",
         "Numerics" => "numerics.md",
         "Validation" => "validation.md",
     ],

@@ -22,7 +22,7 @@ plot_fit(result; xlabel="Position", xunit="mm", ylabel="Voltage", yunit="V")
 
 An error in ``x`` moves a point along the curve, so it acts like an additional error
 ``f'(x)\,\sigma_x`` in ``y``. Here that is ``0.85 \cdot 0.050 = 0.043`` V, more than the
-error of the voltmeter. [Theory](../statistics.md#Errors-in-x) derives this.
+error of the voltmeter. [Theory](../statistics_data.md#Errors-in-x) derives this.
 
 ## What happens without `sigma_x`
 

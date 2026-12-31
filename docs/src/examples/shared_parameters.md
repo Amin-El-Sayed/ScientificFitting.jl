@@ -74,7 +74,7 @@ Channels A and B can share a gain. Channel C needs its own calibration.
 
 The fit treats the data sets as independent of each other. An error of the reference voltage
 affects all three in the same way. If its scale is known to 0.5 %, add a shared factor ``k`` with
-a [prior](../statistics.md#Prior-knowledge) of ``1 \pm 0.005``:
+a [prior](../statistics_data.md#Prior-knowledge) of ``1 \pm 0.005``:
 
 ```@example shared
 scaled = [(p, x) -> model(p, p.k .* x) for model in (channel_A, channel_B, own_gain_C)]
